@@ -343,3 +343,44 @@ def test_a_first_report_from_either_source_reaches_the_pad(via: str | None) -> N
         assert pads._pads["a"].applied[-1]["wButtons"] == 0x2000
 
     asyncio.run(run())
+
+
+def test_a_release_that_arrives_after_a_later_tick_still_counts() -> None:
+    """Seen live: with RB held, A's release came in its own report, timestamped before the tick
+    report that had just arrived. Dropping it as a repeat left A held."""
+    p = Protos()
+    dec = InputDecoder(p)
+    dec.decode(_series(p, "s", 0, [{"rel": 0, "buttons": 0x1200, "axis_left_x": 100}]))
+    tick = dec.decode(_series(p, "s", 0, [{"rel": 8000, "axis_left_x": 900}], seq=2))["events"][0]
+    assert tick["buttons"] == "0x00001200"
+
+    late = dec.decode(_series(p, "s", 0, [{"rel": 6000, "buttons": 0x200, "axis_left_x": 500}], seq=2))["events"][0]
+    assert late["out_of_order"] and late["released"] == [12]
+    assert late["axes"]["lx"] == 900  # the newer tick's stick stays
+    assert dec.stats["out_of_order"] == 1
+
+    after = dec.decode(_series(p, "s", 0, [{"rel": 16000, "axis_left_x": 950}], seq=3))["events"][0]
+    assert after["buttons"] == "0x00000200" and "out_of_order" not in after
+
+    # The same late report again is a repeat
+    repeat = [{"rel": 6000, "buttons": 0x200, "axis_left_x": 500}]
+    assert dec.decode(_series(p, "s", 0, repeat, seq=4))["events"] == []
+
+
+def test_a_release_with_the_ticks_time_still_counts() -> None:
+    """Seen live: A's release came in its own report with the same time as the tick report just
+    before it. Only a report with the same time and content is a repeat."""
+    p = Protos()
+    dec = InputDecoder(p)
+    dec.decode(_series(p, "s", 0, [{"rel": 0, "buttons": 0x1200}]))
+    dec.decode(_series(p, "s", 0, [{"rel": 8000, "axis_left_x": 900}], seq=2))
+
+    release = dec.decode(_series(p, "s", 0, [{"rel": 8000, "buttons": 0x200}], seq=3))
+    ev = release["events"][0]
+    assert ev["same_time"] and ev["released"] == [12]
+    assert release["repeats"] == 0
+    assert dec.stats["same_time"] == 1
+
+    # Its exact repeat is dropped, and counted on the message
+    again = dec.decode(_series(p, "s", 0, [{"rel": 8000, "buttons": 0x200}], seq=4))
+    assert again["events"] == [] and again["repeats"] == 1

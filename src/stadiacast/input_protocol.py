@@ -5,9 +5,13 @@ An ``InputProtocolMessage`` carries either an ``ack_sequence_number`` or an ``In
 mouse, touch and the feedback messages the display sends back.  :class:`InputDecoder` turns a
 payload into event dicts with per-gamepad press / release and axis diffs.
 
-In game focus the controller repeats its recent reports in each series until they're
-acknowledged, so a gamepad report no newer than the last one seen for that gamepad (in the same
-series session) is dropped: it would replay an old state. A ``GamepadMessage_V2`` carries only
+In game focus a series may repeat reports already sent, so a gamepad report with the same time
+and the same content as one already seen for that gamepad (in the same series session) is
+dropped: it would replay an old state. The time alone doesn't make a repeat: the controller also
+reports a button change at once, besides every 8 ms, and seen live, that report can carry the
+time of the tick report just sent (``same_time`` on the event), or arrive after a tick's report
+timestamped a little later (``out_of_order``). Either way it's a tap's press or release. A late
+one's buttons count, but its axes don't, as the newer report's are already applied. A ``GamepadMessage_V2`` carries only
 the fields that changed (a release sends ``buttons`` as 0; a report that only moves a stick
 leaves ``buttons`` out), so a field it leaves out keeps its last value. The event lists the axes
 left out in ``axes_omitted`` and sets ``buttons_omitted``.  The display-link
@@ -18,9 +22,9 @@ input report (``ControllerToDisplay`` #3) is a different message, decoded by
 from __future__ import annotations
 
 import zlib
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from stadiacast.protos import PKG_STREAMING, Protos
@@ -41,6 +45,10 @@ def decompress_series(data: bytes) -> bytes:
     raise ValueError("compressed_series is neither zlib/gzip nor raw deflate")
 
 
+#: How many report times per gamepad are remembered to recognise a repeat (a second of reports).
+RECENT_REPORTS = 128
+
+
 @dataclass
 class GamepadTracker:
     """Last known state of one gamepad id, for press / release and axis diffs."""
@@ -53,8 +61,9 @@ class GamepadTracker:
     lt: int = 0
     rt: int = 0
     seen: bool = False
-    t_us: int = -1  # the newest report's time, to drop the history the controller repeats
-    session_id: str = ""  # the series that time is from
+    t_us: int = -1  # the newest report's time
+    session_id: str = ""  # the series session the times are from
+    recent: deque[tuple[int, bytes]] = field(default_factory=lambda: deque(maxlen=RECENT_REPORTS))  # for repeats
 
 
 class InputDecoder:
@@ -110,10 +119,12 @@ class InputDecoder:
             )
             if series.HasField("ack_time_us"):
                 out["ack_time_us"] = series.ack_time_us
+            out["repeats"] = 0
             for slim in series.messages:
                 ev = self._slim(slim, series)
                 if ev is None:
                     self.stats["replayed"] += 1
+                    out["repeats"] += 1
                 else:
                     out["events"].append(ev)
                     self.stats[ev["type"]] += 1
@@ -156,13 +167,22 @@ class InputDecoder:
             setattr(st, k, v)
 
     @staticmethod
-    def _is_replay(st: GamepadTracker, base: dict[str, Any], session_id: str) -> bool:
-        """Whether a report is one already seen (or older); otherwise it becomes the newest."""
+    def _order(st: GamepadTracker, base: dict[str, Any], session_id: str, content: bytes) -> str:
+        """``repeat`` (a report already seen), ``late`` (a new one older than the newest),
+        ``same_time`` (a new one with the newest's time), or ``new``."""
         t_us = base["t_us"]
-        if st.seen and st.session_id == session_id and t_us <= st.t_us:
-            return True
-        st.t_us, st.session_id = t_us, session_id
-        return False
+        if st.session_id != session_id:
+            st.recent.clear()
+            st.t_us, st.session_id = -1, session_id
+        key = (t_us, content)
+        if key in st.recent:
+            return "repeat"
+        st.recent.append(key)
+        if st.seen and t_us < st.t_us:
+            return "late"
+        same = st.seen and t_us == st.t_us
+        st.t_us = t_us
+        return "same_time" if same else "new"
 
     #: GamepadMessage_V2 axis fields by event key
     AXES_V2 = (
@@ -176,9 +196,16 @@ class InputDecoder:
 
     def _gamepad_v2(self, g: Any, base: dict[str, Any], session_id: str = "") -> dict[str, Any] | None:
         st = self.gamepads.setdefault(g.id, GamepadTracker())
-        if self._is_replay(st, base, session_id):
+        order = self._order(st, base, session_id, g.SerializeToString(deterministic=True))
+        if order == "repeat":
             return None
         ev = dict(base)
+        if order == "late":
+            ev["out_of_order"] = True
+            self.stats["out_of_order"] += 1
+        elif order == "same_time":
+            ev["same_time"] = True
+            self.stats["same_time"] += 1
         ev.update(type="gamepad", version=2, id=g.id, buttons=f"0x{g.buttons:08x}")
         if g.HasField("device_presence"):
             ev["device_presence"] = g.device_presence
@@ -188,9 +215,9 @@ class InputDecoder:
             ev["registration_info"] = self.to_dict(g.registration_info)
         axes: dict[str, int] = {}
         omitted: list[str] = []
-        for key, field in self.AXES_V2:
-            if g.HasField(field):
-                axes[key] = getattr(g, field)
+        for key, name in self.AXES_V2:
+            if g.HasField(name) and order != "late":
+                axes[key] = getattr(g, name)
             else:
                 axes[key] = getattr(st, key)
                 omitted.append(key)

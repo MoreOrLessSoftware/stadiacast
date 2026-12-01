@@ -533,6 +533,8 @@ class GameSession:
             framing=framing,
             n=g["input_messages"],
             n_events=len(decoded.get("events", [])),
+            n_messages=decoded.get("n_messages"),
+            repeats=decoded.get("repeats"),
             sequence_number=decoded.get("sequence_number"),
             ack=decoded.get("ack_sequence_number"),
             compressed=decoded.get("compressed", False),
