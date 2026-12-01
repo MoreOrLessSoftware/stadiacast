@@ -248,6 +248,14 @@ def build_parser(preset: str | None = None) -> argparse.ArgumentParser:
         default="on",
         help="apply XInput's stick deadzones to the virtual pad (off: raw sticks)",
     )
+    g.add_argument(
+        "--host-menu",
+        choices=("on", "off"),
+        default="off",
+        help="with --gamepad on Windows: the Assistant button opens the overlay menu of the Moonlight client "
+        "streaming from this PC, through the MoreOrLessSoftware fork of Sunshine (run elevated), and the "
+        "controller works the menu while it's open",
+    )
 
     g = ap.add_argument_group("display link")
     g.add_argument(
@@ -413,6 +421,7 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
         audio_follow_volume=a.audio_follow_volume == "on",
         gamepad=a.gamepad,
         gamepad_deadzone=a.gamepad_deadzone == "on",
+        host_menu=a.host_menu == "on",
         audio_mode=a.audio_mode,
         display_rpc=a.display_rpc,
         display_rpc_trigger=a.display_rpc_trigger,

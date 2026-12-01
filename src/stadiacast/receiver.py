@@ -34,6 +34,7 @@ from stadiacast.controller import ControllerSession
 from stadiacast.errors import SetupError
 from stadiacast.gamepad import GamepadState
 from stadiacast.helpers import DNS_SINK, SNTP_SERVER, helper_command
+from stadiacast.host_menu import HostMenu
 from stadiacast.http_server import HttpRequest, HttpResponse, HttpServer
 from stadiacast.log import EventLog
 from stadiacast.netutil import fetch_upstream, local_ip_towards
@@ -104,6 +105,13 @@ class Receiver:
         ensure_certificate(self.cfg, self.log)
         if self.cfg.gamepad != "off" and self.gamepads is None:
             self.gamepads = VirtualGamepads.create(self.cfg, self.log, self)
+        if self.cfg.host_menu and self.gamepads is not None and self.gamepads.menu is None:
+            if HostMenu.supported():
+                menu = HostMenu(self.log)
+                self.gamepads.attach_menu(menu)
+                menu.start()
+            else:
+                self.log("host_menu_unsupported", note="--host-menu needs Windows, where Sunshine's pipe is")
         if self.gamepads is not None and self.cfg.start_game is None:
             # Rumble has no path but the game session, so a virtual pad implies StartGame.
             self.cfg.start_game = "auto"
@@ -157,6 +165,8 @@ class Receiver:
         for ctl in list(self.controllers.values()):
             ctl.stop()
         if self.gamepads is not None:
+            if self.gamepads.menu is not None:
+                self.gamepads.menu.close()
             self.gamepads.close()
         await self.http.stop()
         for watcher in self._helper_watchers:  # a helper stopped here is no news
@@ -852,6 +862,7 @@ class Receiver:
             "controllers": {ctl.label: ctl.status() for ctl in self.controllers.values()},
             "advertise_ip": self.cfg.advertise_ip,
             "gamepads": self.gamepads.status() if self.gamepads is not None else None,
+            "host_menu": self.gamepads.menu.status() if self.gamepads is not None and self.gamepads.menu else None,
             "event_counts": self.log.counts,
             "log_dir": self.cfg.log_dir,
         }

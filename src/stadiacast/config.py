@@ -83,6 +83,7 @@ class Config:
     # off | vigem (Xbox 360 pad, ViGEmBus) | xgpad (Xbox Series pad, xgpad driver); Windows; implies StartGame
     gamepad: str = "off"
     gamepad_deadzone: bool = True  # apply XInput's stick deadzones (False: raw sticks)
+    host_menu: bool = False  # Windows, with --gamepad: Assistant works a Moonlight client's overlay menu via Sunshine
 
     # -- display link (post-DTLS RPCs) -----------------------------------------------------
     display_rpc: str = "on"  # on | off

@@ -5,7 +5,10 @@ extra, over the ViGEmBus driver); ``--gamepad xgpad`` creates one Xbox Series X|
 xgpad driver instead (:mod:`stadiacast.xgpad`, no ViGEmBus, Capture becomes Share). Either way
 every decoded input report reaches the pad as XInput fields, and the receiver forwards the
 game's rumble back to the controller through the game session, which the flag
-switches on once the link is READY (rumble has no other path). The reports come from the
+switches on once the link is READY (rumble has no other path). With ``--host-menu on``, the
+Assistant button opens the overlay menu of the Moonlight client streaming from this PC
+(:mod:`stadiacast.host_menu`); while the menu is open, the controller works it and the game gets
+a neutral pad. The reports come from the
 display link and, once a game runs, from the game session; both read into the same
 :class:`~stadiacast.gamepad.GamepadState`. Two controllers are XInput players 1 and 2, each fed
 only by its own reports. A pad that cannot be created shows its error in ``/_status`` and is
@@ -28,6 +31,7 @@ from stadiacast.gamepad import XINPUT_LEFT_DEADZONE, XINPUT_RIGHT_DEADZONE, Butt
 
 if TYPE_CHECKING:
     from stadiacast.config import Config
+    from stadiacast.host_menu import HostMenu
     from stadiacast.receiver import Receiver
 
 #: XInput ``wButtons`` bit -> ``vgamepad.XUSB_BUTTON`` name, 1:1 with the mask. Bits 12..15 carry
@@ -236,6 +240,17 @@ class VirtualGamepads:
         self._rumbles: dict[str, int] = {}
         self._failed: dict[str, str] = {}  # label -> why its pad could not be created, until release()
         self._dz = (XINPUT_LEFT_DEADZONE, XINPUT_RIGHT_DEADZONE) if cfg.gamepad_deadzone else (0, 0)
+        # -- the client's overlay menu (--host-menu) --------------------------------------
+        self.menu: HostMenu | None = None
+        self._latest: dict[str, GamepadState] = {}  # label -> its latest report
+        self._held_for_menu: set[str] = set()  # labels whose pad the game sees neutral for the menu
+        self._suppressed: dict[str, int] = {}  # label -> buttons held as the menu closed, kept from the game
+        self._menu_owner: str | None = None  # the controller working the menu
+
+    def attach_menu(self, menu: HostMenu) -> None:
+        """Work the client's overlay menu through ``menu``; it calls back when it opens or closes."""
+        self.menu = menu
+        menu.on_change = self._menu_changed
 
     @classmethod
     def create(cls, cfg: Config, log: Callable[..., Any], rx: Receiver) -> VirtualGamepads:
@@ -276,7 +291,7 @@ class VirtualGamepads:
         label = str(ev.get("controller") or "")
         if not label or label in self._failed or "axes" not in ev:
             return
-        state = GamepadState.from_event(ev)
+        state = self._through_menu(label, GamepadState.from_event(ev))
         pad = self._pads.get(label)
         if pad is None:
             self._pending[label] = state  # applied as soon as the pad exists
@@ -285,6 +300,73 @@ class VirtualGamepads:
             return
         pad.apply(self._fields(state))
         self._frames[label] = self._frames.get(label, 0) + 1
+
+    # ---- the client's overlay menu ----------------------------------------------------
+    @staticmethod
+    def _menu_fields(state: GamepadState) -> tuple[int, int, int]:
+        """The state as the menu takes it: Moonlight button flags (XInput's) and the raw left stick."""
+        return state.to_xinput()["wButtons"], state.lx, state.ly
+
+    def _through_menu(self, label: str, state: GamepadState) -> GamepadState:
+        """What the game gets of a report: neutral while the menu has the controller."""
+        prev = self._latest.get(label)
+        self._latest[label] = state
+        menu = self.menu
+        if menu is None:
+            return state
+
+        was_down = prev is not None and prev.buttons & Button.ASSISTANT
+        if state.buttons & Button.ASSISTANT and not was_down:
+            if menu.toggle(*self._menu_fields(state)):
+                self._menu_owner = label
+        elif menu.holding and self._menu_owner in (None, label):
+            # The menu may have opened from the client; the first controller to move works it
+            self._menu_owner = label
+            menu.input(*self._menu_fields(state))
+
+        if menu.holding:
+            self._held_for_menu.add(label)
+            return GamepadState()
+
+        # Buttons held as the menu closed (like the A that picked) stay up until they're let go
+        suppressed = self._suppressed.get(label, 0) & state.buttons
+        if suppressed:
+            self._suppressed[label] = suppressed
+            return GamepadState(
+                buttons=state.buttons & ~suppressed,
+                lx=state.lx,
+                ly=state.ly,
+                rx=state.rx,
+                ry=state.ry,
+                l2=state.l2,
+                r2=state.r2,
+            )
+        self._suppressed.pop(label, None)
+        return state
+
+    def _menu_changed(self) -> None:
+        """The menu opened or closed: give each pad the game should see now."""
+        menu = self.menu
+        if menu is None:
+            return
+        if menu.holding:
+            for label, pad in self._pads.items():
+                if label not in self._held_for_menu:
+                    self._held_for_menu.add(label)
+                    pad.apply(self._fields(GamepadState()))
+            return
+
+        self._menu_owner = None
+        for label in list(self._held_for_menu):
+            self._held_for_menu.discard(label)
+            latest = self._latest.get(label)
+            held_pad = self._pads.get(label)
+            if latest is None or held_pad is None:
+                continue
+            self._suppressed[label] = latest.buttons
+            # Re-read without the menu: sticks and triggers come back, held buttons stay up
+            self._latest.pop(label)
+            held_pad.apply(self._fields(self._through_menu(label, latest)))
 
     async def _create(self, label: str) -> None:
         try:
@@ -337,6 +419,11 @@ class VirtualGamepads:
             pad.reset()
         self._pending.pop(label, None)
         self._failed.pop(label, None)
+        self._latest.pop(label, None)
+        self._suppressed.pop(label, None)
+        self._held_for_menu.discard(label)
+        if self._menu_owner == label:
+            self._menu_owner = None
 
     def close(self) -> None:
         for task in self._creating.values():
