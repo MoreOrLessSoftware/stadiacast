@@ -316,11 +316,11 @@ class ControllerSession:
         A bad spelling is a ``ValueError``, a capture this computer cannot open a
         :class:`~stadiacast.errors.SetupError`.
         """
-        source = await self._resolve_source(spec)
+        source = await self.resolve_source(spec)
         return await self.audio_start(source, volume=volume, application=application)
 
     @staticmethod
-    async def _resolve_source(spec: str) -> Source:
+    async def resolve_source(spec: str) -> Source:
         """:func:`~stadiacast.audio.source_from_spec` in a worker thread.
 
         Resolving a capture enumerates the PortAudio devices, initialises COM on Windows or runs
@@ -361,6 +361,23 @@ class ControllerSession:
             return {"playing": False}
         return self._audio.state()
 
+    async def follow_audio_source(self, spec: str) -> dict[str, Any]:
+        """``/_audio`` ``do=source``: the receiver's source (``cfg.audio_source``) is now ``spec``.
+
+        A link at READY starts or stops its stream now; one not there yet gets the new source at
+        READY, as it would have ``--audio-source``.  A start still resolving the old source is
+        cancelled, so it cannot undo the change.  ``spec`` is ``''`` for off.
+        """
+        task = self._audio_task
+        if task is not None and not task.done():
+            task.cancel()
+        if not spec:
+            return await self.audio_stop()
+        if DISPLAY_STATES.index(self.display_state) < DISPLAY_STATES.index("ready"):
+            self._audio_task = None  # READY starts the new source
+            return {**self.audio_state(), "waiting_for": "ready"}
+        return await self.audio_start_spec(spec)
+
     def _maybe_start_audio(self) -> None:
         """``--audio-source``: start the stream once per boot, when the display link reaches READY.
 
@@ -376,7 +393,7 @@ class ControllerSession:
         """Resolve ``--audio-source`` and start it.  Nothing here raises: this task has no caller to
         report to, so every failure is a log record and the display link carries on without audio."""
         try:
-            source = await self._resolve_source(spec)
+            source = await self.resolve_source(spec)
         except (SetupError, ValueError) as e:  # a bad spelling, a capture this computer cannot open
             self.log("audio_source_invalid", spec=spec, error=str(e))
             return

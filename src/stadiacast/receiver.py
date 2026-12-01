@@ -27,7 +27,7 @@ from urllib.parse import parse_qs
 from google.protobuf import json_format
 from google.protobuf.message import DecodeError
 
-from stadiacast import SERVER_NAME, __version__
+from stadiacast import SERVER_NAME, __version__, audio
 from stadiacast.certs import ensure_certificate, resolve_clock_pin
 from stadiacast.config import CLEARCUT_HOSTS, Config
 from stadiacast.controller import ControllerSession
@@ -496,7 +496,9 @@ class Receiver:
         ``GET`` shows it and ignores any body, so a read never changes the stream.  ``POST`` takes
         ``{"do": ...}``: ``start`` (``source`` as for ``--audio-source``, optional ``volume`` and
         ``application`` as for ``--audio-application``), ``stop``, ``volume`` (``volume``) or
-        ``mode`` (``mode``, the SetAudioModeRequest value).
+        ``mode`` (``mode``, the SetAudioModeRequest value).  Those act on one controller; ``source``
+        (``source``, as for ``--audio-source``, ``''`` for off) is the receiver's: see
+        :meth:`_set_audio_source`.
         """
         if req.method == "GET":
             picked = self._pick(req)
@@ -512,6 +514,8 @@ class Receiver:
                 body = parsed if isinstance(parsed, dict) else {}
             except ValueError:
                 return self._json(400, {"error": "the body is not JSON"}, handler="audio")
+        if body.get("do") == "source":
+            return await self._set_audio_source(body)
         picked = self._pick(req, body)
         if isinstance(picked, HttpResponse):
             return picked
@@ -530,7 +534,7 @@ class Receiver:
             else:
                 return self._json(
                     400,
-                    {"error": f"unknown do={action!r}", "actions": ["start", "stop", "volume", "mode"]},
+                    {"error": f"unknown do={action!r}", "actions": ["start", "stop", "volume", "mode", "source"]},
                     handler="audio",
                 )
         except (KeyError, TypeError, ValueError, SetupError) as e:
@@ -539,6 +543,36 @@ class Receiver:
             return self._json(400, {"error": str(e)}, handler="audio")
         out["controller"] = picked.label
         return self._json(200, out, handler="audio")
+
+    async def _set_audio_source(self, body: dict[str, Any]) -> HttpResponse:
+        """``/_audio`` ``do=source``: switch the headset stream on or off for every controller.
+
+        The new source replaces ``--audio-source`` for the rest of the run: the controllers at
+        READY start or stop now, and those that connect or reconnect later follow it, so a switch
+        outlives a controller's sleep or a lost link.  A source this computer cannot play (a bad
+        spelling, no capture device, no ffmpeg) is a 400 and changes nothing; a controller that
+        still fails to start reports its ``error`` under ``controllers``.
+        """
+        spec = body.get("source")
+        if not isinstance(spec, str):
+            return self._json(400, {"error": "source must be a string, '' for off"}, handler="audio")
+        spec = spec.strip()
+        if spec:
+            try:
+                source = await ControllerSession.resolve_source(spec)
+            except (ValueError, SetupError) as e:
+                return self._json(400, {"error": str(e)}, handler="audio")
+            if source is not None and audio.ffmpeg_path() is None:
+                return self._json(400, {"error": audio.FFMPEG_MISSING}, handler="audio")
+        previous, self.cfg.audio_source = self.cfg.audio_source, spec
+        self.log("audio_source_set", source=spec, previous=previous)
+        results: dict[str, dict[str, Any]] = {}
+        for ctl in list(self.controllers.values()):
+            try:
+                results[ctl.label] = await ctl.follow_audio_source(spec)
+            except (ValueError, SetupError) as e:
+                results[ctl.label] = {"playing": False, "error": str(e)}
+        return self._json(200, {"source": spec, "controllers": results}, handler="audio")
 
     # ---- boot-time endpoints -------------------------------------------------------------
     async def _stadiaconfig(self, req: HttpRequest) -> HttpResponse:
@@ -861,6 +895,7 @@ class Receiver:
             "version": __version__,
             "controllers": {ctl.label: ctl.status() for ctl in self.controllers.values()},
             "advertise_ip": self.cfg.advertise_ip,
+            "audio_source": self.cfg.audio_source,
             "gamepads": self.gamepads.status() if self.gamepads is not None else None,
             "host_menu": self.gamepads.menu.status() if self.gamepads is not None and self.gamepads.menu else None,
             "event_counts": self.log.counts,

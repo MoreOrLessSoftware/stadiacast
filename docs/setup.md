@@ -142,7 +142,11 @@ included: the way to stop a receiver running in the background on Windows.
 names an action, `{"do": "start", "source": "system"}` (optionally with `volume` and
 `application`), `{"do": "stop"}`, `{"do": "volume", "volume": 0.5}` or
 `{"do": "mode", "mode": 2}`. With several controllers, `controller` names the target, as
-for `/_rumble`.
+for `/_rumble`. `{"do": "source", "source": "system"}` instead switches the receiver's source,
+as `--audio-source` sets it (`""` for off), for every controller: those at READY now, the others
+when they get there, reconnects included. It answers with each controller's stream under
+`controllers`, and a source this computer cannot play (no ffmpeg, say) is a 400 that changes
+nothing.
 
 ### Waking the controller
 

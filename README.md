@@ -164,7 +164,8 @@ stadiacast --audio-source device:NAME   # one capture device; --audio-devices li
 The stream starts once the display link reaches READY. `--audio-bitrate` sets the Opus bitrate
 (64 kbit/s by default), `--audio-application` favours delay (`lowdelay`, the default) or
 music (`audio`), and `--audio-volume` the gain. `/_status` reports the stream under `playback`
-and `/_audio` starts, stops and adjusts it while the receiver runs
+and `/_audio` starts, stops and adjusts it while the receiver runs, or switches the source
+of every controller, reconnects included
 ([docs/setup.md](docs/setup.md#running)).
 
 `system` and `device:NAME` capture sound and need the `audio` extra, which the executables and

@@ -72,6 +72,10 @@ QUEUE_TARGET = 6
 NOTES_KEPT = 6
 
 
+#: The error of a start that finds no ffmpeg.
+FFMPEG_MISSING = "ffmpeg not found on PATH (a build with libopus is required)"
+
+
 def ffmpeg_path() -> str | None:
     """The ``ffmpeg`` on PATH, or None. ``libopus`` is required, not just any build."""
     return shutil.which("ffmpeg")
@@ -290,7 +294,7 @@ class AudioSender:
         # Looked up before anything starts, so a missing ffmpeg leaves nothing half set up.
         exe = ffmpeg_path() if source is not None else None
         if source is not None and exe is None:
-            raise SetupError("ffmpeg not found on PATH (a build with libopus is required)")
+            raise SetupError(FFMPEG_MISSING)
         self.stats = AudioStats(started_at=time.time())
         self._q.clear()
         self._last_send_at = 0.0
@@ -662,4 +666,13 @@ def source_from_spec(spec: str) -> Source:
     raise ValueError(f"unknown audio source {spec!r}; use tone, file:PATH, system or device:NAME")
 
 
-__all__ = ["SAMPLES_PER_FRAME", "AudioSender", "AudioStats", "RtpSink", "Source", "ffmpeg_path", "source_from_spec"]
+__all__ = [
+    "FFMPEG_MISSING",
+    "SAMPLES_PER_FRAME",
+    "AudioSender",
+    "AudioStats",
+    "RtpSink",
+    "Source",
+    "ffmpeg_path",
+    "source_from_spec",
+]
