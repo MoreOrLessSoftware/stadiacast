@@ -29,28 +29,36 @@ def test_levels_land_on_the_menus_grid(volume: float, expected: float) -> None:
     assert receiver.level_clamp(volume) == expected
 
 
-def test_the_volume_entries_show_the_current_level_and_the_next(tmp_path) -> None:
+def test_the_volume_entries_name_the_level_they_lead_to(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(controller, "source_from_spec", lambda _spec: None)  # the pacer alone, no ffmpeg
+
     async def run() -> None:
-        rx = make_receiver(tmp_path, audio_volume=0.7)
+        rx = make_receiver(tmp_path, audio_volume=0.7, audio_source="system")
         await rx.start()
         probe = fake(rx, "probe")  # only for its HTTP requests
         try:
             st, out = await request(probe, rx, "GET", "/_volume?dir=up")
-            assert (st, out) == (200, {"volume": 0.7, "label": "Volume 70% → 80%", "icon": "material:volume_up"})
+            assert (st, out) == (200, {"volume": 0.7, "label": "Volume Up (80%)", "icon": "material:volume_up"})
             st, out = await request(probe, rx, "GET", "/_volume?dir=down")
-            assert (st, out["label"], out["icon"]) == (200, "Volume 70% → 60%", "material:volume_down")
+            assert (st, out["label"], out["icon"]) == (200, "Volume Down (60%)", "material:volume_down")
 
             assert (await request(probe, rx, "POST", "/_audio", {"do": "level", "volume": 2.0}))[0] == 200
-            assert (await request(probe, rx, "GET", "/_volume?dir=up"))[1]["label"] == "Volume 200% (max)"
-            assert (await request(probe, rx, "GET", "/_volume?dir=down"))[1]["label"] == "Volume 200% → 190%"
+            assert (await request(probe, rx, "GET", "/_volume?dir=up"))[1]["label"] == "Volume Up (max)"
+            assert (await request(probe, rx, "GET", "/_volume?dir=down"))[1]["label"] == "Volume Down (190%)"
             assert (await request(probe, rx, "POST", "/_audio", {"do": "level", "volume": 0.1}))[0] == 200
-            assert (await request(probe, rx, "GET", "/_volume?dir=down"))[1]["label"] == "Volume 10% (min)"
-            assert (await request(probe, rx, "GET", "/_volume?dir=up"))[1]["label"] == "Volume 10% → 20%"
+            assert (await request(probe, rx, "GET", "/_volume?dir=down"))[1]["label"] == "Volume Down (min)"
+            assert (await request(probe, rx, "GET", "/_volume?dir=up"))[1]["label"] == "Volume Up (20%)"
 
             for path in ("/_volume", "/_volume?dir=sideways"):
                 st, out = await request(probe, rx, "GET", path)
                 assert st == 400 and "dir must be" in out["error"], path
             assert (await request(probe, rx, "POST", "/_volume?dir=up"))[0] == 405
+
+            # With headset audio off the volume entries are hidden, and back once it is on
+            assert (await request(probe, rx, "POST", "/_audio", {"do": "source", "source": ""}))[0] == 200
+            assert (await request(probe, rx, "GET", "/_volume?dir=up"))[1]["hidden"] is True
+            assert (await request(probe, rx, "POST", "/_audio", {"do": "source", "source": "system"}))[0] == 200
+            assert "hidden" not in (await request(probe, rx, "GET", "/_volume?dir=down"))[1]
         finally:
             probe.close()
             await rx.stop()

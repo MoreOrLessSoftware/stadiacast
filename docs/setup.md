@@ -156,7 +156,8 @@ and a Material Symbols `icon` the Sunshine plugin shows in Moonlight's menu as t
 `{"do": "level", "step": 0.1}` on `/_audio` turns the headset of every controller up one
 step (`"volume": 0.8` sets it), from 10% to 200% of the captured sound in 10% steps, for the
 rest of the run. `GET /_volume?dir=up` or `?dir=down` describes that step as a menu entry: a
-`label` with the current volume and the next, such as `Volume 70% → 80%`, and an `icon`.
+`label` naming the volume it leads to, such as `Volume Up (80%)` from 70%, and an `icon`, or
+`hidden` while headset audio is off.
 
 ### Waking the controller
 

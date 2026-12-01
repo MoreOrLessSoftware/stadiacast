@@ -14,8 +14,8 @@ The headset volume can be turned up and down from Moonlight's menu.
 - `/_audio` takes `{"do": "level", "volume": ...}` or `{"do": "level", "step": ...}`: the headset
   volume of every controller, from 10% to 200% in 10% steps, for the rest of the run;
   controllers that connect later start with it. `GET /_volume?dir=up` (or `down`) gives a
-  menu entry for one step, with the current volume and the next (`Volume 70% → 80%`), which the
-  Sunshine plugin shows in Moonlight's menu.
+  menu entry for one step, named after the volume it leads to (`Volume Up (80%)` from 70%), and
+  hidden while headset audio is off, which the Sunshine plugin shows in Moonlight's menu.
 
 ## [1.4.0] - 2026-12-01
 

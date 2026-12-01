@@ -611,18 +611,22 @@ class Receiver:
     def volume_document(self, direction: str) -> dict[str, Any]:
         """The ``/_volume`` document: a Sunshine menu entry that turns the headset ``up`` or ``down``.
 
-        The label shows the current volume and where one step takes it, ``Volume 70% → 80%``, or that
-        it is at the end of the range; ``volume`` is the current one as a gain.
+        The label names the volume one step takes it to, ``Volume Up (80%)`` from 70%, or ``(max)`` /
+        ``(min)`` at the end of the range; ``volume`` is the current one as a gain.  While headset audio
+        is off (no source, see ``do=source``) the entry is ``hidden``.
         """
         current = self.cfg.audio_volume
         up = direction == "up"
-        now = f"Volume {round(current * 100)}%"
+        name = "Volume Up" if up else "Volume Down"
         if (up and current >= LEVEL_MAX) or (not up and current <= LEVEL_MIN):
-            label = f"{now} ({'max' if up else 'min'})"
+            label = f"{name} ({'max' if up else 'min'})"
         else:
             after = level_clamp(current + (LEVEL_STEP if up else -LEVEL_STEP))
-            label = f"{now} → {round(after * 100)}%"
-        return {"volume": current, "label": label, "icon": f"material:volume_{direction}"}
+            label = f"{name} ({round(after * 100)}%)"
+        document: dict[str, Any] = {"volume": current, "label": label, "icon": f"material:volume_{direction}"}
+        if not self.cfg.audio_source:
+            document["hidden"] = True
+        return document
 
     async def _set_audio_source(self, body: dict[str, Any]) -> HttpResponse:
         """``/_audio`` ``do=source``: switch the headset stream on or off for every controller.
