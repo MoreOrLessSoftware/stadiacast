@@ -384,3 +384,89 @@ def test_a_release_with_the_ticks_time_still_counts() -> None:
     # Its exact repeat is dropped, and counted on the message
     again = dec.decode(_series(p, "s", 0, [{"rel": 8000, "buttons": 0x200}], seq=4))
     assert again["events"] == [] and again["repeats"] == 1
+
+
+# ---- what reaches the log ---------------------------------------------------------------
+def test_only_reports_that_change_a_button_are_logged(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """At 125 Hz, logging every report would write hundreds of megabytes an hour: the game session's
+    reports that only move a stick stay off disk, and game_input_stats sums them up."""
+    from stadiacast import game_session
+
+    monkeypatch.setattr(game_session, "STATS_INTERVAL_S", 0.0)
+
+    async def run() -> dict[str, int]:
+        rx = make_receiver(
+            tmp_path, display_rpc_delay=0.05, display_rpc_interval=0.1, start_game="auto", start_game_delay=0.05
+        )
+        await rx.start()
+        fc = await connect_firmware_flow(rx, game_mode=True, game_framing="raw")
+        try:
+            await asyncio.wait_for(fc.display_ready.wait(), 5)
+            await fc.keepalive()
+            await wait_for(lambda: single(rx).session["game"]["state"] == "game-started", 8)
+            before = dict(rx.log.counts)
+            for kw in (
+                {"buttons": 1 << 12},
+                {"buttons": 1 << 12, "lx": 900},
+                {"buttons": 1 << 12, "lx": 1800},
+                {},
+                {"lx": 5},
+            ):
+                await asyncio.sleep(0.002)  # each report gets its own time
+                seq = fc.send_game_input(**kw)
+                assert await fc.wait_game_ack(5) == seq
+            after = dict(rx.log.counts)
+            return {k: after.get(k, 0) - before.get(k, 0) for k in ("input", "game_input", "game_input_stats")}
+        finally:
+            fc.close()
+            await rx.stop()
+
+    delta = asyncio.run(run())
+    assert delta["input"] == 2  # A down, A up; the stick-only reports aren't logged
+    assert delta["game_input"] <= game_session.LOGGED_INPUT_MESSAGES
+    assert delta["game_input_stats"] >= 1
+
+
+def test_axis_only_game_reports_are_the_ones_left_out() -> None:
+    from stadiacast.controller import is_axis_only_game_report
+
+    assert is_axis_only_game_report({"via": "game", "type": "gamepad", "pressed": [], "released": []})
+    assert not is_axis_only_game_report({"via": "game", "type": "gamepad", "pressed": [12], "released": []})
+    assert not is_axis_only_game_report({"via": "game", "type": "gamepad", "pressed": [], "released": [12]})
+    assert not is_axis_only_game_report({"type": "rpc_input", "pressed": [], "released": []})
+    assert not is_axis_only_game_report({"via": "game", "type": "keyboard_message_v2"})
+
+
+def test_input_stats_sum_up_a_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    from stadiacast import game_session
+
+    logged: list[dict[str, Any]] = []
+
+    class _Session:
+        _input_stats = game_session.GameSession._input_stats
+
+        def __init__(self) -> None:
+            self.state = {"input_messages": 0}
+            self.input = InputDecoder(Protos())
+            self._stats_at = None
+            self._stats_last: dict[str, int] = {}
+
+        def log(self, event: str, **fields: Any) -> None:
+            logged.append({"event": event, **fields})
+
+    s = _Session()
+    clock = [1000.0]
+    monkeypatch.setattr(game_session.time, "monotonic", lambda: clock[0])
+    s._input_stats()  # the first input starts the window
+    s.state["input_messages"] = 250
+    s.input.stats.update(gamepad=250, replayed=2000, same_time=3)
+    clock[0] += 10
+    s._input_stats()  # not yet
+    assert logged == []
+    clock[0] += game_session.STATS_INTERVAL_S
+    s._input_stats()
+    rec = logged[-1]
+    assert rec["event"] == "game_input_stats" and rec["reports"] == 250 and rec["repeats"] == 2000
+    assert rec["reports_per_s"] == round(250 / (10 + game_session.STATS_INTERVAL_S), 1)
+    s._input_stats(final=True)  # nothing new since: nothing logged
+    assert len(logged) == 1

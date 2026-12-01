@@ -86,6 +86,11 @@ def _fresh_display_session() -> dict[str, Any]:
     }
 
 
+def is_axis_only_game_report(ev: dict[str, Any]) -> bool:
+    """A game-session gamepad report that changes no button: one of the 8 ms reports not logged."""
+    return ev.get("via") == "game" and ev.get("type") == "gamepad" and not ev.get("pressed") and not ev.get("released")
+
+
 class ControllerSession:
     """Everything the receiver keeps for one controller."""
 
@@ -1070,7 +1075,13 @@ class ControllerSession:
 
     # ---- input events --------------------------------------------------------------------
     def emit_input_event(self, ev: dict[str, Any]) -> None:
-        """Log one decoded input event, stamped with this controller, and hand it to the receiver's queue."""
+        """Log one decoded input event, stamped with this controller, and hand it to the receiver's queue.
+
+        In game focus the game session reports every 8 ms; of those, only the ones that change a
+        button are logged (``game_input_stats`` sums up the rest), or an hour's play would log
+        hundreds of megabytes.
+        """
         ev["controller"] = self.label
-        self.log("input", **ev)
+        if not is_axis_only_game_report(ev):
+            self.log("input", **ev)
         self.rx.publish_event(ev)

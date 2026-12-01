@@ -50,6 +50,18 @@ from stadiacast.rtc import (
 if TYPE_CHECKING:
     from stadiacast.controller import ControllerSession
 
+#: Seconds between ``game_input_stats`` records while the game session reports.
+STATS_INTERVAL_S = 30.0
+#: How many of the game session's first messages get a ``game_input`` record of their own.
+LOGGED_INPUT_MESSAGES = 3
+#: The decoder's counters ``game_input_stats`` reports, by their names there.
+INPUT_STATS = (
+    ("reports", "gamepad"),
+    ("repeats", "replayed"),
+    ("same_time", "same_time"),
+    ("out_of_order", "out_of_order"),
+)
+
 #: StartGame key (DisplayToController #8 f1) and ProxyRequest f2: the protocol's maximum length.
 GAME_KEY_MAX = 23
 #: String limits of the game session's InitializationResponse; a longer value fails the controller's decode.
@@ -140,6 +152,8 @@ class GameSession:
         self._feedback_seq = 0  # sequence numbers of our InputMessageSeries to the controller
         self._start_game_at: float | None = None  # monotonic time of our last StartGame
         self._init_at: float | None = None  # monotonic time we answered the InitializationRequest
+        self._stats_at: float | None = None  # monotonic time of the last game_input_stats (or the first input)
+        self._stats_last: dict[str, int] = {}  # the counters then
 
     # ---- lifecycle -----------------------------------------------------------------------
     async def start(self, bind: str, port: int) -> None:
@@ -164,6 +178,7 @@ class GameSession:
         self._start_game_at = None
         self._init_at = None
         self._feedback_seq = 0
+        self._stats_at = None
         self.endpoint.clear_remote()
         self.input.gamepads.clear()
 
@@ -427,6 +442,7 @@ class GameSession:
                 self._rumble_task.cancel()
                 self._rumble_task = None
             g["state"] = "game-closed"
+            self._input_stats(final=True)
             self.log("game_closed", wire_in=g["wire_in"], input_messages=g["input_messages"])
 
     def _on_rtcp(self, data: bytes) -> None:
@@ -527,24 +543,48 @@ class GameSession:
                 g["gamepad_id"] = ev["id"]
         if g["input_messages"] == 1:
             self.ctl.mark_input("game")
-        self.log(
-            "game_input",
-            _quiet=g["input_messages"] > 3,
-            framing=framing,
-            n=g["input_messages"],
-            n_events=len(decoded.get("events", [])),
-            n_messages=decoded.get("n_messages"),
-            repeats=decoded.get("repeats"),
-            sequence_number=decoded.get("sequence_number"),
-            ack=decoded.get("ack_sequence_number"),
-            compressed=decoded.get("compressed", False),
-        )
+        self._input_stats()
+        if g["input_messages"] <= LOGGED_INPUT_MESSAGES:
+            self.log(
+                "game_input",
+                framing=framing,
+                n=g["input_messages"],
+                n_events=len(decoded.get("events", [])),
+                n_messages=decoded.get("n_messages"),
+                repeats=decoded.get("repeats"),
+                sequence_number=decoded.get("sequence_number"),
+                ack=decoded.get("ack_sequence_number"),
+                compressed=decoded.get("compressed", False),
+            )
         if self.cfg.ack_mode == "rtp" and decoded.get("sequence_number") is not None:
             ack = self.protos.InputProtocolMessage()
             ack.ack_sequence_number = decoded["sequence_number"]
             if self.send_input_message(ack.SerializeToString()):
                 g["acks_sent"] += 1
                 g["last_ack"] = decoded["sequence_number"]
+
+    def _input_stats(self, final: bool = False) -> None:
+        """Every STATS_INTERVAL_S (and as the session closes): what the decoder took in since the last."""
+        now = time.monotonic()
+        if self._stats_at is None:
+            self._stats_at = now
+            self._stats_last = {}
+        span = now - self._stats_at
+        if span < STATS_INTERVAL_S and not final:
+            return
+        g = self.state
+        counts = {"messages": g["input_messages"], **{k: self.input.stats[name] for k, name in INPUT_STATS}}
+        delta = {k: v - self._stats_last.get(k, 0) for k, v in counts.items()}
+        self._stats_at, self._stats_last = now, counts
+        if not delta["messages"] and not delta["reports"]:
+            return
+        self.log(
+            "game_input_stats",
+            seconds=round(span, 1),
+            reports_per_s=round(delta["reports"] / span, 1) if span > 0 else None,
+            **delta,
+            totals=counts,
+        )
 
     def _on_input_event(self, ev: dict[str, Any]) -> None:
         ev["via"] = "game"
