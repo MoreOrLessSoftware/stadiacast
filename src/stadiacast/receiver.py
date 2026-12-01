@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import json
+import math
 import os
 import re
 import time
@@ -56,6 +57,16 @@ def battery_icon(percent: int) -> str:
     if percent >= 95:
         return "battery_full"
     return f"battery_{max(0, min(6, percent * 7 // 100))}_bar"
+
+
+#: The headset volume ``/_audio`` ``do=level`` keeps to: 10% to 200% of the captured sound, in 10% steps.
+#: Above 100% the limiter works ever harder, so the menu stops at twice the sound.
+LEVEL_MIN, LEVEL_MAX, LEVEL_STEP = 0.1, 2.0, 0.1
+
+
+def level_clamp(volume: float) -> float:
+    """A headset volume on the menu's grid: within :data:`LEVEL_MIN` and :data:`LEVEL_MAX`, to the nearest step."""
+    return round(round(max(LEVEL_MIN, min(LEVEL_MAX, volume)) / LEVEL_STEP) * LEVEL_STEP, 2)
 
 
 def _tail(path: str, lines: int = 5) -> list[str]:
@@ -483,6 +494,13 @@ class Receiver:
             if req.method != "GET":
                 return HttpResponse(405, b"", handler="battery")
             return self._json(200, self.battery_document(), handler="battery")
+        if path == "/_volume":
+            if req.method != "GET":
+                return HttpResponse(405, b"", handler="volume")
+            direction = parse_qs(req.query).get("dir", [""])[0]
+            if direction not in ("up", "down"):
+                return self._json(400, {"error": "dir must be up or down"}, handler="volume")
+            return self._json(200, self.volume_document(direction), handler="volume")
         if path in self.cfg.offer_on:
             ctl = await self.controller_for(req)
             if ctl is not None:
@@ -531,6 +549,8 @@ class Receiver:
                 return self._json(400, {"error": "the body is not JSON"}, handler="audio")
         if body.get("do") == "source":
             return await self._set_audio_source(body)
+        if body.get("do") == "level":
+            return await self._set_audio_level(body)
         picked = self._pick(req, body)
         if isinstance(picked, HttpResponse):
             return picked
@@ -549,7 +569,10 @@ class Receiver:
             else:
                 return self._json(
                     400,
-                    {"error": f"unknown do={action!r}", "actions": ["start", "stop", "volume", "mode", "source"]},
+                    {
+                        "error": f"unknown do={action!r}",
+                        "actions": ["start", "stop", "volume", "mode", "source", "level"],
+                    },
                     handler="audio",
                 )
         except (KeyError, TypeError, ValueError, SetupError) as e:
@@ -558,6 +581,48 @@ class Receiver:
             return self._json(400, {"error": str(e)}, handler="audio")
         out["controller"] = picked.label
         return self._json(200, out, handler="audio")
+
+    async def _set_audio_level(self, body: dict[str, Any]) -> HttpResponse:
+        """``/_audio`` ``do=level``: the headset volume of every controller, on the menu's grid.
+
+        ``volume`` sets it, ``step`` moves it from the current one (``--audio-volume`` until the first
+        change); either way it lands on :func:`level_clamp`'s grid.  Like ``do=source`` it is the
+        receiver's for the rest of the run: every controller takes it now, and those that connect later
+        start with it.  A playing stream restarts its encoder to take it, a moment of silence.
+        """
+        try:
+            if "volume" in body:
+                target = float(body["volume"])
+            elif "step" in body:
+                target = self.cfg.audio_volume + float(body["step"])
+            else:
+                return self._json(400, {"error": "level needs volume or step"}, handler="audio")
+        except (TypeError, ValueError):
+            return self._json(400, {"error": "volume and step must be numbers"}, handler="audio")
+        if not math.isfinite(target):
+            return self._json(400, {"error": "volume and step must be finite"}, handler="audio")
+        previous, self.cfg.audio_volume = self.cfg.audio_volume, level_clamp(target)
+        self.log("audio_level_set", volume=self.cfg.audio_volume, previous=previous)
+        results = {
+            ctl.label: await ctl.audio_set_volume(self.cfg.audio_volume) for ctl in list(self.controllers.values())
+        }
+        return self._json(200, {"volume": self.cfg.audio_volume, "controllers": results}, handler="audio")
+
+    def volume_document(self, direction: str) -> dict[str, Any]:
+        """The ``/_volume`` document: a Sunshine menu entry that turns the headset ``up`` or ``down``.
+
+        The label shows the current volume and where one step takes it, ``Volume 70% → 80%``, or that
+        it is at the end of the range; ``volume`` is the current one as a gain.
+        """
+        current = self.cfg.audio_volume
+        up = direction == "up"
+        now = f"Volume {round(current * 100)}%"
+        if (up and current >= LEVEL_MAX) or (not up and current <= LEVEL_MIN):
+            label = f"{now} ({'max' if up else 'min'})"
+        else:
+            after = level_clamp(current + (LEVEL_STEP if up else -LEVEL_STEP))
+            label = f"{now} → {round(after * 100)}%"
+        return {"volume": current, "label": label, "icon": f"material:volume_{direction}"}
 
     async def _set_audio_source(self, body: dict[str, Any]) -> HttpResponse:
         """``/_audio`` ``do=source``: switch the headset stream on or off for every controller.

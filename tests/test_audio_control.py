@@ -167,7 +167,7 @@ def test_get_reads_the_stream_and_only_post_changes_it(tmp_path) -> None:
                 assert await call(fc, rx, method, {"do": "stop"}) == (405, None)
             assert cs.audio_state()["playing"] is True
             st, out = await call(fc, rx, "POST")  # a POST has to say what to do
-            assert st == 400 and out["actions"] == ["start", "stop", "volume", "mode", "source"]
+            assert st == 400 and out["actions"] == ["start", "stop", "volume", "mode", "source", "level"]
             st, out = await call(fc, rx, "POST", {"do": "stop"})
             assert (st, out["playing"]) == (200, False)
         finally:

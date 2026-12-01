@@ -48,7 +48,7 @@ Ports used by the receiver (all configurable):
 | 53 TCP/UDP | DNS | the DNS sink (`--dns-upstream` spawns it) |
 | 123 UDP | SNTP | time for the controller (`--sntp`, on in the `live` preset) |
 | 443 TCP | HTTPS | every Google endpoint the firmware talks to |
-| 80, 8008 TCP | HTTP | the local control endpoints `/_status`, `/_input`, `/_events`, `/_rumble`, `/_start_game`, `/_audio`, `/_battery`, `/_shutdown` |
+| 80, 8008 TCP | HTTP | the local control endpoints `/_status`, `/_input`, `/_events`, `/_rumble`, `/_start_game`, `/_audio`, `/_battery`, `/_volume`, `/_shutdown` |
 | 40000 UDP | STUN/DTLS | the display link of the first controller (`c0`) |
 | 40001 UDP | STUN/DTLS | the game-streaming session of the first controller |
 | 40002, 40003 UDP, ... | STUN/DTLS | the same pair for the second controller (`c1`), and so on: base port + 2 per controller |
@@ -152,6 +152,11 @@ nothing.
 each, `null` until the first gauge reading a few minutes after connecting), with a `label`
 and a Material Symbols `icon` the Sunshine plugin shows in Moonlight's menu as they are, or
 `hidden` when no controller is connected.
+
+`{"do": "level", "step": 0.1}` on `/_audio` turns the headset of every controller up one
+step (`"volume": 0.8` sets it), from 10% to 200% of the captured sound in 10% steps, for the
+rest of the run. `GET /_volume?dir=up` or `?dir=down` describes that step as a menu entry: a
+`label` with the current volume and the next, such as `Volume 70% → 80%`, and an `icon`.
 
 ### Waking the controller
 
