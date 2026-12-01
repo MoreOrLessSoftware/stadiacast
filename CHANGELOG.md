@@ -6,6 +6,40 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-11-30
+
+The controller reports at 125 Hz in a game instead of 20 Hz, and its Assistant button can open
+the overlay menu of the Moonlight client streaming from this PC.
+
+### Added
+- `--focus-game` (on by default): once StartGame succeeds, the receiver puts the controller in
+  game focus (DisplayToController #4). It then reports every 8 ms on the game session, instead
+  of every 50 ms over the display link as in its menu focus, where it stayed until now.
+- `--host-menu on` (Windows, with `--gamepad`): the Assistant button opens the overlay menu of
+  the Moonlight client streaming from this PC, through the MoreOrLessSoftware fork of Sunshine
+  (`\\.\pipe\Sunshine.RemoteMenu`), and the controller works the menu while it's open. The
+  game gets a neutral pad meanwhile, and buttons still held as the menu closes stay up until
+  they're let go. `/_status` shows the connection as `host_menu`.
+- `game_input_stats` log records every 30 s and as the game session closes: reports per second,
+  repeats, and reports that came out of order or with the previous report's time.
+- `gamepad_input_overruns` log records, and `overruns` in `/_status`, when the xgpad driver
+  falls a whole ring behind and skips reports.
+
+### Fixed
+- The game session's reports carry only the fields that changed: a field a report leaves out
+  now keeps its last value. Before, a report that only moved a stick released every button.
+- A report the controller repeats is dropped only when both its time and its content match one
+  already seen. A button change reported between ticks, with the previous report's time or a
+  little out of order, is no longer taken for a repeat.
+- While the game session reports, it drives the pad until the session ends. The display link,
+  which reports only Assistant, Capture and Stadia then, adds those buttons without releasing
+  the others.
+
+### Changed
+- Of the game session's reports, only those that change a button are logged, and only its
+  first three messages get a `game_input` record: at 125 Hz, logging every one would write
+  about 140 MB an hour.
+
 ## [1.2.0] - 2026-11-21
 
 The Xbox Series controller works with the xgpad driver in current Sunshine builds.
@@ -119,7 +153,8 @@ confirmed against real controllers running the last Wi-Fi firmware, `ota.282115`
   security policy, code of conduct.
 - MIT License, with a `NOTICE` for the three protobuf schemas reproduced from the firmware.
 
-[Unreleased]: https://github.com/MoreOrLessSoftware/stadiacast/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/MoreOrLessSoftware/stadiacast/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/MoreOrLessSoftware/stadiacast/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/MoreOrLessSoftware/stadiacast/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/MoreOrLessSoftware/stadiacast/releases/tag/v1.1.0
 [1.0.1]: https://github.com/jkfran/stadiacast/compare/v1.0.0...v1.0.1
