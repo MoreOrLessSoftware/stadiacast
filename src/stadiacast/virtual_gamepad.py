@@ -21,6 +21,7 @@ against a fake pad on every platform.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import sys
 import time
 from collections.abc import Callable
@@ -56,6 +57,12 @@ BUTTON_BITS: dict[int, str] = {
 
 #: XInput motor levels are 0..255; the controller's take 0..65535.
 MOTOR_SCALE = 257
+
+#: Buttons the display link adds even while the game session reports: seen live, the game
+#: session's reports don't carry Assistant or Capture (nor, as far as is known, Stadia).
+DISPLAY_LINK_BUTTONS = int(Button.STADIA | Button.ASSISTANT | Button.CAPTURE)
+#: The game session's states in which its reports no longer come.
+GAME_SESSION_ENDED = ("idle", "game-closed", "game-start-failed")
 
 BACKENDS = ("vigem", "xgpad")
 
@@ -246,6 +253,10 @@ class VirtualGamepads:
         self._held_for_menu: set[str] = set()  # labels whose pad the game sees neutral for the menu
         self._suppressed: dict[str, int] = {}  # label -> buttons held as the menu closed, kept from the game
         self._menu_owner: str | None = None  # the controller working the menu
+        # -- one source per controller: the game session's reports, once they come ---------
+        self._game_state: dict[str, GamepadState] = {}  # label -> its latest game-session report
+        self._display_buttons: dict[str, int] = {}  # label -> DISPLAY_LINK_BUTTONS held, per the display link
+        self._overruns: dict[str, int] = {}  # label -> the xgpad driver's input overruns last logged
 
     def attach_menu(self, menu: HostMenu) -> None:
         """Work the client's overlay menu through ``menu``; it calls back when it opens or closes."""
@@ -291,7 +302,10 @@ class VirtualGamepads:
         label = str(ev.get("controller") or "")
         if not label or label in self._failed or "axes" not in ev:
             return
-        state = self._through_menu(label, GamepadState.from_event(ev))
+        merged = self._merge_sources(label, ev)
+        if merged is None:
+            return
+        state = self._through_menu(label, merged)
         pad = self._pads.get(label)
         if pad is None:
             self._pending[label] = state  # applied as soon as the pad exists
@@ -300,6 +314,51 @@ class VirtualGamepads:
             return
         pad.apply(self._fields(state))
         self._frames[label] = self._frames.get(label, 0) + 1
+        self._check_overruns(label, pad)
+
+    def _check_overruns(self, label: str, pad: PadBackend) -> None:
+        """Log when the xgpad driver has fallen a whole ring behind and skipped reports."""
+        overruns = getattr(pad, "overruns", None)
+        if not isinstance(overruns, int) or overruns <= self._overruns.get(label, 0):
+            return
+        self._overruns[label] = overruns
+        self.log("gamepad_input_overruns", controller=label, total=overruns)
+
+    # ---- one source per controller ----------------------------------------------------
+    def _merge_sources(self, label: str, ev: dict[str, Any]) -> GamepadState | None:
+        """The controller's state from this report, or None when it changes nothing.
+
+        In game focus the controller reports on the game session every 8 ms, but only when
+        something changes, and the display link only reports the buttons the game session
+        doesn't carry (:data:`DISPLAY_LINK_BUTTONS`), with everything else released. So once
+        game-session reports come, they are the state until that session ends (or the controller
+        reboots: :meth:`release`), however long the controller is still; the display link only
+        adds its buttons. Without them, the display link is the state, as before.
+        """
+        state = GamepadState.from_event(ev)
+        if ev.get("via") == "game":
+            self._game_state[label] = state
+            return self._with_display_buttons(label, state)
+
+        self._display_buttons[label] = state.buttons & DISPLAY_LINK_BUTTONS
+        game = self._game_state.get(label)
+        if game is None or self._game_session_ended(label):
+            self._game_state.pop(label, None)
+            return state
+        merged = self._with_display_buttons(label, game)
+        latest = self._latest.get(label)
+        if latest is not None and latest.buttons & DISPLAY_LINK_BUTTONS == merged.buttons & DISPLAY_LINK_BUTTONS:
+            return None  # nothing the game session lacks changed
+        return merged
+
+    def _game_session_ended(self, label: str) -> bool:
+        controllers = getattr(self.rx, "controllers", None) or {}
+        ctl = controllers.get(label)
+        return ctl is not None and ctl.game.state.get("state") in GAME_SESSION_ENDED
+
+    def _with_display_buttons(self, label: str, state: GamepadState) -> GamepadState:
+        # Added, not replaced: if the game session does carry one, its own report counts too
+        return dataclasses.replace(state, buttons=state.buttons | self._display_buttons.get(label, 0))
 
     # ---- the client's overlay menu ----------------------------------------------------
     @staticmethod
@@ -364,8 +423,9 @@ class VirtualGamepads:
             if latest is None or held_pad is None:
                 continue
             self._suppressed[label] = latest.buttons
-            # Re-read without the menu: sticks and triggers come back, held buttons stay up
-            self._latest.pop(label)
+            # Re-read without the menu: sticks and triggers come back, held buttons stay up. The
+            # latest state stays the previous one, so an Assistant still held from closing the
+            # menu isn't a new press that opens it again.
             held_pad.apply(self._fields(self._through_menu(label, latest)))
 
     async def _create(self, label: str) -> None:
@@ -421,6 +481,8 @@ class VirtualGamepads:
         self._failed.pop(label, None)
         self._latest.pop(label, None)
         self._suppressed.pop(label, None)
+        self._game_state.pop(label, None)
+        self._display_buttons.pop(label, None)
         self._held_for_menu.discard(label)
         if self._menu_owner == label:
             self._menu_owner = None
@@ -438,10 +500,16 @@ class VirtualGamepads:
 
     def status(self) -> dict[str, Any]:
         """Per label: the pad's XInput ``slot`` and its counters, or the ``error`` its creation ended in."""
-        out: dict[str, Any] = {
-            label: {"slot": pad.slot, "frames": self._frames.get(label, 0), "rumbles": self._rumbles.get(label, 0)}
-            for label, pad in self._pads.items()
-        }
+        out: dict[str, Any] = {}
+        for label, pad in self._pads.items():
+            out[label] = {
+                "slot": pad.slot,
+                "frames": self._frames.get(label, 0),
+                "rumbles": self._rumbles.get(label, 0),
+            }
+            overruns = getattr(pad, "overruns", None)
+            if isinstance(overruns, int):
+                out[label]["overruns"] = overruns
         out.update({label: {"error": error} for label, error in self._failed.items()})
         return out
 

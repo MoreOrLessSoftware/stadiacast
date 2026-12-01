@@ -111,7 +111,7 @@ def test_input_decoder_events_and_compression():
 
     def series(seq, buttons, lx=0, compressed=False):
         s = p.InputMessageSeries()
-        s.session_id, s.sequence_number, s.base_timestamp_us = "sess", seq, 1_000_000
+        s.session_id, s.sequence_number, s.base_timestamp_us = "sess", seq, 1_000_000 * seq
         m = s.messages.add()
         m.relative_time_us = 500
         g = m.gamepad_message_v2

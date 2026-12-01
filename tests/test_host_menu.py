@@ -447,3 +447,29 @@ def test_a_pad_still_being_created_as_the_menu_closes() -> None:
         pads._menu_changed()  # no menu: nothing to do
 
     asyncio.run(run())
+
+
+def test_closing_with_assistant_still_held_doesnt_reopen() -> None:
+    """Seen live: the menu closed on the second press, then the press still held reopened it."""
+
+    async def run() -> None:
+        menu = _FakeMenu()
+        pads = _pads(menu)
+        pads.on_event(_report("a", GamepadState()))
+        await _until(lambda: "a" in pads._pads)
+
+        menu.holding = True
+        pads.on_event(_report("a", GamepadState(buttons=int(Button.ASSISTANT))))
+        pads.on_event(_report("a", GamepadState()))
+        pads.on_event(_report("a", GamepadState(buttons=int(Button.ASSISTANT))))  # to close it
+        assert len(menu.toggles) == 2
+
+        menu.set_holding(False)  # it closed while Assistant is still down
+        pads.on_event(_report("a", GamepadState(buttons=int(Button.ASSISTANT), lx=5)))
+        assert len(menu.toggles) == 2
+
+        pads.on_event(_report("a", GamepadState()))
+        pads.on_event(_report("a", GamepadState(buttons=int(Button.ASSISTANT))))
+        assert len(menu.toggles) == 3
+
+    asyncio.run(run())

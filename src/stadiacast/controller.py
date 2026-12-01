@@ -933,6 +933,8 @@ class ControllerSession:
             self._on_audio_config(msg.audio_configuration_changed)
         elif kind == "response" and rec.get("purpose") == "start_game":
             self.game.on_start_game_response(ticket, rpc)
+        elif kind == "response" and rec.get("purpose") == "focus_game":
+            self.game.on_focus_game_response(ticket, rpc)
         elif kind == "response" and rec.get("purpose") == "get_controller_state":
             if rpc.get("code") or variant != "controller_state":
                 # e.g. 13 INTERNAL from the responder destructor (request in R/C/WAITING_ACCEPT_COMMAND)

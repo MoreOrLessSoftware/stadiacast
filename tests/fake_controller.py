@@ -145,6 +145,8 @@ class FakeController:
         self.headset_plugged = False  # GetControllerStateResponse.f4
         self.serial_number = "FAKESERIAL0001"  # GetControllerStateResponse.f17
         self.start_game_requests: list[dict] = []  # DisplayToController #8 StartGame {ticket, key, number}
+        self.focus_game_requests: list[int] = []  # DisplayToController #4 focus_game, by ticket
+        self.focus_game_code = 0  # what we answer focus_game with
         self._start_game_held: int | None = None  # ticket whose reply waits for GAME_STARTED / GAME_STOPPED
         self.app_state = "browse"  # browse | starting_game | in_game (the Yeti app)
         # Game-streaming session (GothamRtcSession): a second connection with a fresh certificate
@@ -268,6 +270,11 @@ class FakeController:
                 self._on_get_controller_state(rpc["ticket"])
             elif msg.HasField("start_game") and self.dc_state == "ready":
                 self._on_start_game(rpc["ticket"], msg.start_game)
+            elif msg.HasField("focus_game"):
+                self.focus_game_requests.append(rpc["ticket"])
+                self.endpoint.send_wire(
+                    WIRE_ID_DC_RPC_CONTROLLER, p.rpc_response(rpc["ticket"], code=self.focus_game_code)
+                )
             else:
                 self.endpoint.send_wire(
                     WIRE_ID_DC_RPC_CONTROLLER,

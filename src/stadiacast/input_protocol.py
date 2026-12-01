@@ -3,7 +3,14 @@
 An ``InputProtocolMessage`` carries either an ``ack_sequence_number`` or an ``InputMessageSeries``
 (plain or compressed) of timestamped messages: gamepad state (``GamepadMessage_V2``), keyboard,
 mouse, touch and the feedback messages the display sends back.  :class:`InputDecoder` turns a
-payload into event dicts with per-gamepad press / release and axis diffs.  The display-link
+payload into event dicts with per-gamepad press / release and axis diffs.
+
+In game focus the controller repeats its recent reports in each series until they're
+acknowledged, so a gamepad report no newer than the last one seen for that gamepad (in the same
+series session) is dropped: it would replay an old state. A ``GamepadMessage_V2`` carries only
+the fields that changed (a release sends ``buttons`` as 0; a report that only moves a stick
+leaves ``buttons`` out), so a field it leaves out keeps its last value. The event lists the axes
+left out in ``axes_omitted`` and sets ``buttons_omitted``.  The display-link
 input report (``ControllerToDisplay`` #3) is a different message, decoded by
 :mod:`stadiacast.gamepad`.
 """
@@ -46,6 +53,8 @@ class GamepadTracker:
     lt: int = 0
     rt: int = 0
     seen: bool = False
+    t_us: int = -1  # the newest report's time, to drop the history the controller repeats
+    session_id: str = ""  # the series that time is from
 
 
 class InputDecoder:
@@ -103,7 +112,9 @@ class InputDecoder:
                 out["ack_time_us"] = series.ack_time_us
             for slim in series.messages:
                 ev = self._slim(slim, series)
-                if ev is not None:
+                if ev is None:
+                    self.stats["replayed"] += 1
+                else:
                     out["events"].append(ev)
                     self.stats[ev["type"]] += 1
                     self.on_event(ev)
@@ -118,7 +129,7 @@ class InputDecoder:
         if slim.HasField("relative_frame_token"):
             base["relative_frame_token"] = slim.relative_frame_token
         if slim.HasField("gamepad_message_v2"):
-            return self._gamepad_v2(slim.gamepad_message_v2, base)
+            return self._gamepad_v2(slim.gamepad_message_v2, base, series.session_id)
         if slim.HasField("gamepad_message"):
             return self._gamepad_v1(slim.gamepad_message, base)
         for name in self.SLIM_FIELDS[2:]:
@@ -144,7 +155,29 @@ class InputDecoder:
         for k, v in axes.items():
             setattr(st, k, v)
 
-    def _gamepad_v2(self, g: Any, base: dict[str, Any]) -> dict[str, Any]:
+    @staticmethod
+    def _is_replay(st: GamepadTracker, base: dict[str, Any], session_id: str) -> bool:
+        """Whether a report is one already seen (or older); otherwise it becomes the newest."""
+        t_us = base["t_us"]
+        if st.seen and st.session_id == session_id and t_us <= st.t_us:
+            return True
+        st.t_us, st.session_id = t_us, session_id
+        return False
+
+    #: GamepadMessage_V2 axis fields by event key
+    AXES_V2 = (
+        ("lx", "axis_left_x"),
+        ("ly", "axis_left_y"),
+        ("rx", "axis_right_x"),
+        ("ry", "axis_right_y"),
+        ("lt", "trigger_left"),
+        ("rt", "trigger_right"),
+    )
+
+    def _gamepad_v2(self, g: Any, base: dict[str, Any], session_id: str = "") -> dict[str, Any] | None:
+        st = self.gamepads.setdefault(g.id, GamepadTracker())
+        if self._is_replay(st, base, session_id):
+            return None
         ev = dict(base)
         ev.update(type="gamepad", version=2, id=g.id, buttons=f"0x{g.buttons:08x}")
         if g.HasField("device_presence"):
@@ -153,16 +186,22 @@ class InputDecoder:
             ev["device_type"] = self.protos.enum_name(f"{PKG_STREAMING}.GamepadMessage_V2.Type", g.device_type)
         if g.HasField("registration_info"):
             ev["registration_info"] = self.to_dict(g.registration_info)
-        st = self.gamepads.setdefault(g.id, GamepadTracker())
-        axes = {
-            "lx": g.axis_left_x,
-            "ly": g.axis_left_y,
-            "rx": g.axis_right_x,
-            "ry": g.axis_right_y,
-            "lt": g.trigger_left,
-            "rt": g.trigger_right,
-        }
-        self._diff(st, g.buttons, axes, ev)
+        axes: dict[str, int] = {}
+        omitted: list[str] = []
+        for key, field in self.AXES_V2:
+            if g.HasField(field):
+                axes[key] = getattr(g, field)
+            else:
+                axes[key] = getattr(st, key)
+                omitted.append(key)
+        if omitted:
+            ev["axes_omitted"] = omitted
+        buttons = g.buttons
+        if not g.HasField("buttons"):
+            buttons = st.buttons
+            ev["buttons_omitted"] = True
+            ev["buttons"] = f"0x{buttons:08x}"
+        self._diff(st, buttons, axes, ev)
         return ev
 
     def _gamepad_v1(self, g: Any, base: dict[str, Any]) -> dict[str, Any]:

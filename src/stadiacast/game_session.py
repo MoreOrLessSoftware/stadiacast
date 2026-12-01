@@ -8,6 +8,11 @@ parameters and host candidate; the controller then connects to it as the DTLS cl
 arrives on that session's sub-channel 0x66, and the same channel carries the input feedback
 relay, which is the only path to the controller's rumble motors
 (``InputFeedbackMessage_V2.gamepad_vibration``).
+
+StartGame alone leaves the controller's app in its menu focus, where it polls every 50 ms and
+reports over the display link. Once StartGame succeeds we send ``focus_game``
+(DisplayToController #4, ``--focus-game``): the app moves to game focus, polling every 8 ms and
+reporting on the game session.
 """
 
 from __future__ import annotations
@@ -77,6 +82,8 @@ def _fresh_state() -> dict[str, Any]:
         "key": None,
         "start_game_ticket": None,
         "start_game_sent": 0,
+        "focus_game_sent": 0,
+        "focus_game_result": None,
         "result": None,
         "init_requests": 0,
         "init_answered": 0,
@@ -219,6 +226,8 @@ class GameSession:
         if code == 0:
             g["state"] = "game-started"
             self.log("game_started", key=g["key"], ticket=ticket, after_s=waited)
+            if self.cfg.focus_game:
+                self.send_focus_game()
         else:
             g["state"] = "game-start-failed"
             self.log(
@@ -229,6 +238,21 @@ class GameSession:
                 error_message=rpc.get("error_message") or None,
                 after_s=waited,
             )
+
+    def send_focus_game(self) -> int | None:
+        """DisplayToController #4 ``focus_game`` (empty): the controller's app to game focus."""
+        msg = self.protos.DisplayToController()
+        msg.focus_game.SetInParent()
+        ticket = self.ctl.send_rpc("request", msg, purpose="focus_game")
+        self.state["focus_game_sent"] += 1
+        self.log("game_focus_requested", key=self.state["key"], ticket=ticket)
+        return ticket
+
+    def on_focus_game_response(self, ticket: int | None, rpc: dict[str, Any]) -> None:
+        code = rpc.get("code") or 0
+        self.state["focus_game_result"] = {"code": code, "error_message": rpc.get("error_message") or None}
+        if code:
+            self.log("game_focus_failed", ticket=ticket, code=code, error_message=rpc.get("error_message") or None)
 
     def handle_start_game_request(self, req: HttpRequest) -> HttpResponse:
         """``POST /_start_game[?key=K]``: send StartGame now (a manual retry in a live session)."""

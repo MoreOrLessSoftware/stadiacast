@@ -264,3 +264,11 @@ def test_the_creation_callback_lives_in_a_module() -> None:
     trampoline = ctypes.WINFUNCTYPE(None)(lambda: None)  # type: ignore[attr-defined,unused-ignore]
     assert not lookup(from_address, ctypes.cast(trampoline, ctypes.c_void_p), ctypes.byref(module))
     assert ctypes.get_last_error() == 126
+
+
+def test_the_pad_reads_the_drivers_overruns() -> None:
+    pad = xgpad.XgpadPad.__new__(xgpad.XgpadPad)
+    pad.shared = xgpad.Shared()
+    assert pad.overruns == 0
+    pad.shared.inputOverruns = 7
+    assert pad.overruns == 7

@@ -587,6 +587,11 @@ class XgpadPad:
     def apply(self, fields: dict[str, int]) -> None:
         self._write(input_report(fields))
 
+    @property
+    def overruns(self) -> int:
+        """Reports the driver skipped because it fell a whole ring behind (its diagnostics counter)."""
+        return int(self.shared.inputOverruns)
+
     def reset(self) -> None:
         self._write(NEUTRAL_REPORT)
 

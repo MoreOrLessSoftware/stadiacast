@@ -83,6 +83,9 @@ class Config:
     # off | vigem (Xbox 360 pad, ViGEmBus) | xgpad (Xbox Series pad, xgpad driver); Windows; implies StartGame
     gamepad: str = "off"
     gamepad_deadzone: bool = True  # apply XInput's stick deadzones (False: raw sticks)
+    # Once StartGame succeeds, ask for FOCUS_GAME: the controller then reports at 125 Hz on the game
+    # session instead of 20 Hz on the display link (its menu rate)
+    focus_game: bool = True
     host_menu: bool = False  # Windows, with --gamepad: Assistant works a Moonlight client's overlay menu via Sunshine
 
     # -- display link (post-DTLS RPCs) -----------------------------------------------------

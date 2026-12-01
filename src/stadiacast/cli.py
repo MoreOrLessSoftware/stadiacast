@@ -249,6 +249,13 @@ def build_parser(preset: str | None = None) -> argparse.ArgumentParser:
         help="apply XInput's stick deadzones to the virtual pad (off: raw sticks)",
     )
     g.add_argument(
+        "--focus-game",
+        choices=("on", "off"),
+        default="on",
+        help="once StartGame succeeds, put the controller in game focus (DisplayToController #4): it then "
+        "reports every 8 ms on the game session, instead of every 50 ms on the display link as in its menu",
+    )
+    g.add_argument(
         "--host-menu",
         choices=("on", "off"),
         default="off",
@@ -421,6 +428,7 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
         audio_follow_volume=a.audio_follow_volume == "on",
         gamepad=a.gamepad,
         gamepad_deadzone=a.gamepad_deadzone == "on",
+        focus_game=a.focus_game == "on",
         host_menu=a.host_menu == "on",
         audio_mode=a.audio_mode,
         display_rpc=a.display_rpc,
