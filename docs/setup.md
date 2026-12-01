@@ -48,7 +48,7 @@ Ports used by the receiver (all configurable):
 | 53 TCP/UDP | DNS | the DNS sink (`--dns-upstream` spawns it) |
 | 123 UDP | SNTP | time for the controller (`--sntp`, on in the `live` preset) |
 | 443 TCP | HTTPS | every Google endpoint the firmware talks to |
-| 80, 8008 TCP | HTTP | the local control endpoints `/_status`, `/_input`, `/_events`, `/_rumble`, `/_start_game`, `/_audio`, `/_shutdown` |
+| 80, 8008 TCP | HTTP | the local control endpoints `/_status`, `/_input`, `/_events`, `/_rumble`, `/_start_game`, `/_audio`, `/_battery`, `/_shutdown` |
 | 40000 UDP | STUN/DTLS | the display link of the first controller (`c0`) |
 | 40001 UDP | STUN/DTLS | the game-streaming session of the first controller |
 | 40002, 40003 UDP, ... | STUN/DTLS | the same pair for the second controller (`c1`), and so on: base port + 2 per controller |
@@ -147,6 +147,11 @@ as `--audio-source` sets it (`""` for off), for every controller: those at READY
 when they get there, reconnects included. It answers with each controller's stream under
 `controllers`, and a source this computer cannot play (no ffmpeg, say) is a 400 that changes
 nothing.
+
+`GET /_battery` gives the charge of the connected controllers (`controllers`, a percentage
+each, `null` until the first gauge reading a few minutes after connecting), with a `label`
+and a Material Symbols `icon` the Sunshine plugin shows in Moonlight's menu as they are, or
+`hidden` when no controller is connected.
 
 ### Waking the controller
 

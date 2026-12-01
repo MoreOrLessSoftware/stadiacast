@@ -46,6 +46,17 @@ MAX_CONTROLLERS = 8
 
 RPC_PATH = re.compile(r"^/v1:([A-Za-z0-9_]+)$")
 
+#: ``/_battery`` counts a controller as connected while its display link was heard from this recently
+#: (keepalives arrive every 1.5 s).
+BATTERY_HEARD_S = 10.0
+
+
+def battery_icon(percent: int) -> str:
+    """The Material Symbols battery for a charge: ``battery_full`` from 95%, else one of seven bars."""
+    if percent >= 95:
+        return "battery_full"
+    return f"battery_{max(0, min(6, percent * 7 // 100))}_bar"
+
 
 def _tail(path: str, lines: int = 5) -> list[str]:
     """The last non-empty lines of a text file: what a helper wrote before it exited."""
@@ -468,6 +479,10 @@ class Receiver:
             return self._control(req)
         if path == "/_audio":
             return await self._audio(req)
+        if path == "/_battery":
+            if req.method != "GET":
+                return HttpResponse(405, b"", handler="battery")
+            return self._json(200, self.battery_document(), handler="battery")
         if path in self.cfg.offer_on:
             ctl = await self.controller_for(req)
             if ctl is not None:
@@ -834,6 +849,29 @@ class Receiver:
                 await asyncio.sleep(min_gap)
         finally:
             self._input_waiters.discard(waiter)
+
+    def battery_document(self) -> dict[str, Any]:
+        """The ``/_battery`` document: the connected controllers' charge, ready to show as a menu entry.
+
+        ``controllers`` maps each connected controller (display link up, heard from in the last
+        :data:`BATTERY_HEARD_S` seconds) to its percentage, ``None`` until the first gauge reading,
+        which comes a few minutes after it connects.  ``label`` and ``icon`` (a Material Symbols name)
+        are the Sunshine plugin's menu entry: the percentages in controller order, and a bar for the
+        lowest.  With no controller connected the entry is ``hidden``.
+        """
+        now = time.monotonic()
+        levels: dict[str, int | None] = {
+            ctl.label: ctl.session["display"]["battery_percent"]
+            for ctl in self.controllers.values()
+            if ctl.display_state in ("ready", "input") and now - ctl.last_heard < BATTERY_HEARD_S
+        }
+        if not levels:
+            return {"controllers": {}, "hidden": True}
+        known = [pct for pct in levels.values() if pct is not None]
+        if not known:
+            return {"controllers": levels, "label": "Battery: not reported yet", "icon": "material:battery_unknown"}
+        shown = " · ".join("?" if pct is None else f"{pct}%" for pct in levels.values())
+        return {"controllers": levels, "label": f"Battery {shown}", "icon": f"material:{battery_icon(min(known))}"}
 
     def input_document(self) -> dict[str, Any]:
         """The ``/_input`` document: per controller, what it is doing right now.

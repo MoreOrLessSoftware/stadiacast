@@ -9,7 +9,7 @@ All notable changes to this project are documented here. The format follows
 ## [1.4.0] - 2026-12-01
 
 Headset audio can be switched on and off while the receiver runs, and the switch holds when a
-controller reconnects.
+controller reconnects. The controllers' battery can be read as a menu entry.
 
 ### Added
 - `/_audio` takes `{"do": "source", "source": ...}`: the receiver's headset source, as for
@@ -17,6 +17,8 @@ controller reconnects.
   stops its stream now, and controllers that connect or reconnect later follow it. A source this
   computer cannot play (a bad spelling, no capture device, no ffmpeg) is a 400 and changes
   nothing. `/_status` shows the current source as `audio_source`.
+- `GET /_battery`: the connected controllers' charge, with a label and a Material Symbols icon
+  that the Sunshine plugin shows in Moonlight's menu as they are.
 
 ## [1.3.0] - 2026-11-30
 
