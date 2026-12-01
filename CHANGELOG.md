@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-01
+
+The headset volume can be turned up and down from Moonlight's menu.
+
 ### Added
 - `/_audio` takes `{"do": "level", "volume": ...}` or `{"do": "level", "step": ...}`: the headset
   volume of every controller, from 10% to 200% in 10% steps, for the rest of the run;
@@ -174,7 +178,8 @@ confirmed against real controllers running the last Wi-Fi firmware, `ota.282115`
   security policy, code of conduct.
 - MIT License, with a `NOTICE` for the three protobuf schemas reproduced from the firmware.
 
-[Unreleased]: https://github.com/MoreOrLessSoftware/stadiacast/compare/v1.4.0...HEAD
+[Unreleased]: https://github.com/MoreOrLessSoftware/stadiacast/compare/v1.5.0...HEAD
+[1.5.0]: https://github.com/MoreOrLessSoftware/stadiacast/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/MoreOrLessSoftware/stadiacast/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/MoreOrLessSoftware/stadiacast/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/MoreOrLessSoftware/stadiacast/compare/v1.1.0...v1.2.0
