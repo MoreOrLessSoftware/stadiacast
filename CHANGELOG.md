@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `--stream-mute-file PATH`: the receiver keeps `{"muted": true}` in that file while any
+  controller's headset is being sent audio, and `{"muted": false}` otherwise (from the start,
+  and again when it stops). A headset counts once a frame reached it, and stops counting after
+  a second without one, so a controller that is asleep, gone or failing to play leaves the
+  Moonlight stream's sound on. On Windows the MoreOrLessSoftware fork of Sunshine is told each
+  change on its pipe (a `stream_mute` line, and again on each connect), even without
+  `--host-menu`. `/_status` shows each stream's `delivering`.
+
+### Fixed
+- Headset audio stayed silent when the speaker it mirrors was set to surround (Sunshine's
+  virtual speaker for a 5.1 client): WASAPI refused the stereo loopback with "Invalid number of
+  channels". The loopback now opens with every channel and ffmpeg downmixes to stereo. Each
+  ffmpeg restart also reads the device's format again, so a speaker that switches between
+  stereo and surround while headset audio plays is picked up.
+
 ## [1.5.0] - 2026-12-01
 
 The headset volume can be turned up and down from Moonlight's menu.
