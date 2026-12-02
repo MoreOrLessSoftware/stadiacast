@@ -78,6 +78,9 @@ class Config:
     audio_application: str = "lowdelay"  # one of AUDIO_APPLICATIONS, the libopus application
     audio_volume: float = 1.0  # linear gain before encoding (above 1 a limiter guards against clipping)
     audio_follow_volume: bool = True  # Windows: scale the loopback capture by the volume slider (False: before it)
+    # JSON file holding {"muted": true} while any controller's headset is being sent audio; Sunshine is told
+    # each change on its pipe (Windows), so its plugin mutes the Moonlight stream only while the headset plays
+    stream_mute_file: str | None = None
 
     # -- virtual gamepad (the input as a pad on this PC) -----------------------------------
     # off | vigem (Xbox 360 pad, ViGEmBus) | xgpad (Xbox Series pad, xgpad driver); Windows; implies StartGame

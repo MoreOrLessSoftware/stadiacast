@@ -94,6 +94,9 @@ class Receiver:
         self.http = HttpServer(cfg, self.log, self.handle, self.now)
         self.controllers: dict[str, ControllerSession] = {}  # label -> session, in creation order
         self.gamepads: VirtualGamepads | None = None  # --gamepad: a virtual pad per controller
+        # --stream-mute-file: the connection that tells Sunshine the file changed, and what it holds
+        self.sunshine_pipe: HostMenu | None = None
+        self.stream_muted: bool | None = None
         self._by_id: dict[str, ControllerSession] = {}  # device ids and serials
         self._by_ip: dict[str, ControllerSession] = {}  # latest controller seen from an address
         self._by_token: dict[str, ControllerSession] = {}  # display token -> session (GMsg attribution)
@@ -112,6 +115,48 @@ class Receiver:
         self._input_waiters: set[asyncio.Event] = set()  # one per /_events stream, set on every change
         self._stopping = False
         self.started = False
+
+    # ---- the Moonlight stream's mute (--stream-mute-file) ------------------------------------
+    def _start_stream_mute(self) -> None:
+        """Start unmuted, and keep a connection to Sunshine to tell it each change: the overlay
+        menu's when there is one, otherwise one of its own."""
+        self._write_stream_mute(False)
+        pipe = self.gamepads.menu if self.gamepads is not None else None
+        if pipe is None:
+            if not HostMenu.supported():
+                self.log("stream_mute_unannounced", note="only Windows has Sunshine's pipe; the file is still kept")
+                return
+            pipe = HostMenu(self.log)
+            pipe.start()
+        pipe.announce_mute = True
+        self.sunshine_pipe = pipe
+
+    def audio_delivery_changed(self) -> None:
+        """A controller's headset started or stopped getting audio: the Moonlight stream is muted
+        while any one does (a controller that is asleep, gone or failing to play leaves it on)."""
+        if not self.cfg.stream_mute_file:
+            return
+        muted = any(ctl.audio_delivering for ctl in self.controllers.values())
+        if muted == self.stream_muted:
+            return
+        self._write_stream_mute(muted)
+        if self.sunshine_pipe is not None:
+            self.sunshine_pipe.stream_mute_changed()
+
+    def _write_stream_mute(self, muted: bool) -> None:
+        """Replace the file whole, so Sunshine never reads half of it."""
+        path = self.cfg.stream_mute_file
+        assert path
+        tmp = f"{path}.tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"muted": muted}, f)
+            os.replace(tmp, path)
+        except OSError as e:
+            self.log("stream_mute_write_failed", path=path, error=repr(e))
+            return
+        self.stream_muted = muted
+        self.log("stream_mute", muted=muted)
 
     def now(self) -> float:
         """Wall time as the controllers should see it: real time, or (with ``--clock-pin``) the
@@ -134,6 +179,8 @@ class Receiver:
                 menu.start()
             else:
                 self.log("host_menu_unsupported", note="--host-menu needs Windows, where Sunshine's pipe is")
+        if self.cfg.stream_mute_file:
+            self._start_stream_mute()
         if self.gamepads is not None and self.cfg.start_game is None:
             # Rumble has no path but the game session, so a virtual pad implies StartGame.
             self.cfg.start_game = "auto"
@@ -185,7 +232,10 @@ class Receiver:
             self._stats_task.cancel()
             self._stats_task = None
         for ctl in list(self.controllers.values()):
-            ctl.stop()
+            ctl.stop()  # each sender stops delivering: the mute file says unmuted, and Sunshine is told
+        if self.sunshine_pipe is not None and (self.gamepads is None or self.sunshine_pipe is not self.gamepads.menu):
+            self.sunshine_pipe.close()
+        self.sunshine_pipe = None
         if self.gamepads is not None:
             if self.gamepads.menu is not None:
                 self.gamepads.menu.close()

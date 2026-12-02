@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from stadiacast import capture, loopback
+from stadiacast import audio, capture, loopback
 from stadiacast.audio import NOTES_KEPT, SAMPLES_PER_FRAME, AudioSender, Source, ffmpeg_path, source_from_spec
 from stadiacast.capture import BLOCK, QUEUE_BLOCKS, BlockCapture
 from stadiacast.errors import SetupError
@@ -128,6 +128,146 @@ def test_the_notes_keep_only_the_latest() -> None:
         assert notes == [f"send: OSError('send {n}')" for n in range(failures - NOTES_KEPT + 1, failures + 1)]
 
     asyncio.run(run())
+
+
+def test_delivering_follows_the_frames_that_reach_the_controller(monkeypatch) -> None:
+    """Delivering once a frame went out; not once a run of slots in a row went without one
+    (nothing queued, or the send failed) or the sender stopped. A failing listener is logged."""
+    monkeypatch.setattr(audio, "DELIVERY_LOST_SLOTS", 5)
+
+    async def run() -> None:
+        heard: list[bool] = []
+        logged: list[str] = []
+        sender = AudioSender(
+            _StubEndpoint(), srtp=False, on_delivering=heard.append, log=lambda e, **_k: logged.append(e)
+        )
+        await sender.start(None)
+        assert not sender.delivering and sender.state()["delivering"] is False
+        sender.enqueue(b"\xf8\x00", marker=True)
+        await wait_for(lambda: sender.delivering, timeout=2)
+        await wait_for(lambda: not sender.delivering, timeout=2)  # nothing more came
+        sender.enqueue(b"\xf8\x01", marker=False)
+        await wait_for(lambda: sender.delivering, timeout=2)
+        await sender.stop()  # stopping while delivering says so
+        assert heard == [True, False, True, False]
+        assert logged.count("audio_delivering") == 2 and logged.count("audio_not_delivering") == 2
+
+        # Frames that never get out never count
+        class _Refusing:
+            def send_rtp_packet(self, _packet: bytes, **_kwargs: Any) -> bool:
+                return False
+
+        refused = AudioSender(_Refusing(), srtp=False, on_delivering=heard.append)
+        await refused.start(None)
+        for i in range(3):
+            refused.enqueue(bytes([0xF8, i]), marker=False)
+        await wait_for(lambda: refused.stats.send_failed >= 3, timeout=2)
+        assert not refused.delivering
+        await refused.stop()
+
+        # A listener that fails is only logged
+        def broken(_on: bool) -> None:
+            raise RuntimeError("listener")
+
+        logged.clear()
+        failing = AudioSender(_StubEndpoint(), srtp=False, on_delivering=broken, log=lambda e, **_k: logged.append(e))
+        await failing.start(None)
+        failing.enqueue(b"\xf8\x00", marker=True)
+        await wait_for(lambda: failing.delivering, timeout=2)
+        failing.kill_now()  # torn down without awaiting: not delivering either
+        assert not failing.delivering
+        assert logged.count("audio_delivering_callback_failed") == 2
+
+    asyncio.run(run())
+
+
+def test_the_stream_is_muted_only_while_a_headset_gets_audio(tmp_path, monkeypatch) -> None:
+    """--stream-mute-file: unmuted from the start, muted once frames reach a controller, unmuted
+    when they stop, and Sunshine is told each change on its pipe."""
+    from stadiacast.host_menu import HostMenu
+
+    monkeypatch.setattr(audio, "DELIVERY_LOST_SLOTS", 5)
+    monkeypatch.setattr(HostMenu, "supported", classmethod(lambda _cls: True))
+    monkeypatch.setattr(HostMenu, "start", lambda _self: None)  # no Sunshine here
+    told: list[bool] = []
+
+    def tell(_self: HostMenu) -> bool:
+        told.append(True)
+        return True
+
+    monkeypatch.setattr(HostMenu, "stream_mute_changed", tell)
+    mute_file = tmp_path / "stream-mute.json"
+
+    def muted() -> bool:
+        return bool(json.loads(mute_file.read_text())["muted"])
+
+    async def run() -> None:
+        rx = make_receiver(tmp_path, stream_mute_file=str(mute_file))
+        await rx.start()
+        assert rx.sunshine_pipe is not None and rx.sunshine_pipe.announce_mute
+        assert not muted() and told == []  # the connection says so as it connects
+        fc = await connect_firmware_flow(rx)
+        cs = single(rx)
+        try:
+            await wait_for(lambda: fc.dc_state == "ready", timeout=6)
+            await cs.audio_start(None)
+            assert not muted()  # playing, but nothing reached the headset yet
+            cs.audio_feed(b"\xf8\x00", marker=True)
+            await wait_for(muted, timeout=3)
+            assert told == [True] and cs.audio_delivering
+            await wait_for(lambda: not muted(), timeout=3)  # the frames stopped coming
+            cs.audio_feed(b"\xf8\x01", marker=False)
+            await wait_for(muted, timeout=3)
+            await cs.audio_stop()
+            assert not muted() and len(told) == 4
+            await cs.audio_start(None)
+            cs.audio_feed(b"\xf8\x02", marker=False)
+            await wait_for(muted, timeout=3)
+        finally:
+            fc.close()
+            await rx.stop()  # still delivering: stopping unmutes
+        assert not muted() and len(told) == 6
+        assert rx.sunshine_pipe is None
+
+    asyncio.run(run())
+
+
+def test_the_stream_mute_file_without_sunshine_or_a_writable_folder(tmp_path, monkeypatch) -> None:
+    """Off Windows the file is still kept, just not announced; a file that can't be written is logged."""
+    from stadiacast.host_menu import HostMenu
+
+    monkeypatch.setattr(HostMenu, "supported", classmethod(lambda _cls: False))
+    events: list[str] = []
+
+    async def run(path: str) -> None:
+        rx = make_receiver(tmp_path, stream_mute_file=path)
+        real = rx.log
+
+        class _Spy:
+            def __call__(self, event: str, **kw: Any) -> Any:
+                events.append(event)
+                return real(event, **kw)
+
+            def close(self) -> None:
+                real.close()
+
+        rx.log = _Spy()  # type: ignore[assignment]
+        await rx.start()
+        assert rx.sunshine_pipe is None
+        rx.audio_delivery_changed()  # nothing changed: nothing written
+        await rx.stop()
+
+    asyncio.run(run(str(tmp_path / "mute.json")))
+    assert json.loads((tmp_path / "mute.json").read_text()) == {"muted": False}
+    assert "stream_mute_unannounced" in events and events.count("stream_mute") == 1
+    events.clear()
+    asyncio.run(run(str(tmp_path / "missing" / "mute.json")))
+    assert "stream_mute_write_failed" in events
+
+    # Without the option nothing is kept at all
+    rx = make_receiver(tmp_path)
+    rx.audio_delivery_changed()
+    assert rx.stream_muted is None
 
 
 def test_audio_reaches_the_controller(tmp_path) -> None:

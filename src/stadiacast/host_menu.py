@@ -17,6 +17,11 @@ While :attr:`HostMenu.holding`, the game gets a neutral pad (see
 for Sunshine, so the press that opens the menu doesn't leak into the game first; if the menu
 hasn't opened within :data:`TOGGLE_GRACE_S`, the game gets the pad back.
 
+With ``--stream-mute-file``, this side also sends ``stream_mute`` each time it changed that file
+(and again on each connect, in case Sunshine missed one): Sunshine then reads its plugins' mute
+files again. The receiver keeps a connection for that even without ``--host-menu``; nothing
+toggles the menu then.
+
 Sunshine only lets SYSTEM and administrators open the pipe, so the receiver runs elevated, as the
 Sunshine plugin runs it. When Sunshine isn't there (or is another build), the receiver tries again
 every :data:`RECONNECT_S` and Assistant does nothing meanwhile.
@@ -85,6 +90,8 @@ class HostMenu:
         self.available = False
         #: That stream's menu is open.
         self.open = False
+        #: Send ``stream_mute`` on each connect (the receiver owns a mute file).
+        self.announce_mute = False
 
     # ---- lifecycle -------------------------------------------------------------------
     @classmethod
@@ -123,6 +130,8 @@ class HostMenu:
             failed = False
             self._writer = writer
             self.log("host_menu_connected")
+            if self.announce_mute:
+                self.stream_mute_changed()
             try:
                 while line := await reader.readline():
                     self._on_line(line)
@@ -202,6 +211,14 @@ class HostMenu:
             return
         self._send({"type": "input", "buttons": buttons, "lx": lx, "ly": ly})
         self._sent = (buttons, lx, ly)
+
+    def stream_mute_changed(self) -> bool:
+        """The mute file changed: Sunshine reads it again. False when not connected (the next
+        connect says so, with :attr:`announce_mute`)."""
+        if self._writer is None:
+            return False
+        self._send({"type": "stream_mute"})
+        return True
 
     def _send(self, msg: dict[str, Any]) -> None:
         assert self._writer is not None

@@ -221,6 +221,15 @@ def build_parser(preset: str | None = None) -> argparse.ArgumentParser:
         "reach the headset (off: the mix before the slider)",
     )
     g.add_argument(
+        "--stream-mute-file",
+        metavar="PATH",
+        default=None,
+        help='keep {"muted": true} in this JSON file while a controller\'s headset is being sent audio, '
+        '{"muted": false} otherwise; on Windows, the MoreOrLessSoftware fork of Sunshine (run elevated) is '
+        "told each change, so a plugin naming this file as its mute_stream_file silences the Moonlight stream "
+        "only while the headset plays",
+    )
+    g.add_argument(
         "--audio-devices",
         nargs=0,
         action=_ListAudioDevices,
@@ -426,6 +435,7 @@ def parse_args(argv: Sequence[str] | None = None) -> Config:
         audio_application=a.audio_application,
         audio_volume=a.audio_volume,
         audio_follow_volume=a.audio_follow_volume == "on",
+        stream_mute_file=a.stream_mute_file,
         gamepad=a.gamepad,
         gamepad_deadzone=a.gamepad_deadzone == "on",
         focus_game=a.focus_game == "on",

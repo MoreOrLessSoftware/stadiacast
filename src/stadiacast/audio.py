@@ -70,6 +70,9 @@ QUEUE_TARGET = 6
 
 #: Notes a stream keeps: the latest ones, since a failing ffmpeg adds one per restart.
 NOTES_KEPT = 6
+#: Slots in a row without a frame reaching the controller (none queued, or the send failed) after
+#: which a sender no longer counts as delivering: 1 s, so a quick ffmpeg restart does not flicker.
+DELIVERY_LOST_SLOTS = 50
 
 
 #: The error of a start that finds no ffmpeg.
@@ -252,8 +255,15 @@ class AudioSender:
         volume: float = 1.0,
         application: str = "lowdelay",
         follow_system_volume: bool = True,
+        on_delivering: Callable[[bool], None] | None = None,
     ) -> None:
         self.endpoint = endpoint
+        #: Called with :attr:`delivering` each time it changes.
+        self.on_delivering = on_delivering
+        #: Frames are reaching the controller: the latest one was sent, and fewer than
+        #: :data:`DELIVERY_LOST_SLOTS` slots in a row since went without one.
+        self.delivering = False
+        self._missed = 0
         self.log = log or (lambda *_a, **_k: None)
         self.payload_type = payload_type
         #: SRTP is what the firmware's own audio path uses. ``srtp=False`` sends bare RTP,
@@ -303,6 +313,7 @@ class AudioSender:
         self.stats = AudioStats(started_at=time.time())
         self._q.clear()
         self._last_send_at = 0.0
+        self._missed = 0
         self.source = source
         self._timer_raised = _set_timer_resolution(True)
         if source is not None and exe is not None:
@@ -323,6 +334,7 @@ class AudioSender:
 
     async def stop(self) -> dict[str, Any]:
         self._running = False
+        self._set_delivering(False)
         self._release_timer()
         await self._cancel_tasks()
         await self._kill_ffmpeg()
@@ -356,6 +368,7 @@ class AudioSender:
     def kill_now(self) -> None:
         """Tear down without awaiting: the event loop is going away."""
         self._running = False
+        self._set_delivering(False)
         self._release_timer()
         for name in ("_feed", "_task", "_pacer"):
             task = getattr(self, name)
@@ -613,17 +626,43 @@ class AudioSender:
             while slot < due and self._running:
                 if self._q:
                     payload, marker = self._q.popleft()
-                    self._emit(payload, marker, slot)
+                    sent = self._emit(payload, marker, slot)
                 else:
                     self.stats.underruns += 1
+                    sent = False
+                self._count_delivery(sent)
                 slot += 1
 
-    def _emit(self, payload: bytes, marker: bool, slot: int) -> None:
+    def _count_delivery(self, sent: bool) -> None:
+        """One slot went by: it reached the controller or it did not (see :attr:`delivering`)."""
+        if sent:
+            self._missed = 0
+            self._set_delivering(True)
+            return
+        self._missed += 1
+        if self._missed >= DELIVERY_LOST_SLOTS:
+            self._set_delivering(False)
+
+    def _set_delivering(self, on: bool) -> None:
+        if on == self.delivering:
+            return
+        self.delivering = on
+        if not on:
+            self._missed = 0
+        self.log("audio_delivering" if on else "audio_not_delivering")
+        if self.on_delivering is not None:
+            try:
+                self.on_delivering(on)
+            except Exception as e:  # whoever listens must not take the pacer with it
+                self.log("audio_delivering_callback_failed", error=repr(e))
+
+    def _emit(self, payload: bytes, marker: bool, slot: int) -> bool:
+        """Send one frame in its slot; False when it did not go out."""
         ts = (slot * SAMPLES_PER_FRAME) & 0xFFFFFFFF
         pkt = build_rtp(self.payload_type, self.seq, ts, self.ssrc, payload, marker)
         if not self._send_rtp(pkt):
             self.stats.send_failed += 1
-            return
+            return False
         now = time.time()
         if self._last_send_at:
             gap = (now - self._last_send_at) * 1000.0
@@ -634,6 +673,7 @@ class AudioSender:
         self.stats.frames += 1
         self.stats.payload_bytes += len(payload)
         self.stats.last_frame_at = now
+        return True
 
     def _send_rtp(self, rtp_packet: bytes) -> bool:
         """SRTP, then the UDP socket, to the candidate the handshake selected."""
@@ -649,6 +689,7 @@ class AudioSender:
     def state(self) -> dict[str, Any]:
         return {
             "playing": self._running,
+            "delivering": self.delivering,
             "source": self.source.label if self.source else None,
             "payload_type": self.payload_type,
             "ssrc": f"{self.ssrc:08x}",

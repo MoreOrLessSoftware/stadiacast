@@ -294,6 +294,7 @@ class ControllerSession:
                 volume=self._audio_volume,
                 application=self._audio_application,
                 follow_system_volume=self.cfg.audio_follow_volume,
+                on_delivering=lambda _on: self.rx.audio_delivery_changed(),
             )
         else:
             self._audio.volume = self._audio_volume
@@ -355,6 +356,11 @@ class ControllerSession:
         if self._audio is None:
             raise RuntimeError("audio is not running")
         self._audio.enqueue(payload, marker)
+
+    @property
+    def audio_delivering(self) -> bool:
+        """The headset is getting audio right now (see :attr:`AudioSender.delivering`)."""
+        return self._audio is not None and self._audio.delivering
 
     def audio_state(self) -> dict[str, Any]:
         if self._audio is None:

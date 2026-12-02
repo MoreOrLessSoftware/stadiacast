@@ -406,6 +406,29 @@ def test_receiver_attaches_the_menu_only_where_supported(tmp_path, monkeypatch: 
     assert menu is None and status is None
 
 
+def test_stream_mute_is_said_on_change_and_on_each_connect() -> None:
+    """A receiver that owns a mute file tells Sunshine each change, and again on every connect
+    in case Sunshine missed one (it restarted, or the change came while disconnected)."""
+
+    async def run() -> None:
+        sunshine = _FakeSunshine()
+        await sunshine.start()
+        menu = HostMenu(_Log(), connect=sunshine.connect(), reconnect_s=0.01)
+        assert not menu.stream_mute_changed()  # not connected: nothing to say it on
+        menu.announce_mute = True
+        menu.start()
+        assert await sunshine.next_line() == {"type": "stream_mute"}
+        assert menu.stream_mute_changed()
+        assert await sunshine.next_line() == {"type": "stream_mute"}
+        sunshine.drop()
+        await _until(lambda: sunshine.connections == 2)
+        assert await sunshine.next_line() == {"type": "stream_mute"}
+        menu.close()
+        await sunshine.stop()
+
+    asyncio.run(run())
+
+
 def test_supported_only_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(host_menu.sys, "platform", "win32")
     assert HostMenu.supported()
