@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-01
+
+Headset audio plays from a surround speaker, and the Moonlight stream is muted only while a
+headset actually gets audio.
+
 ### Added
 - `--stream-mute-file PATH`: the receiver keeps `{"muted": true}` in that file while any
   controller's headset is being sent audio, and `{"muted": false}` otherwise (from the start,
@@ -194,7 +199,8 @@ confirmed against real controllers running the last Wi-Fi firmware, `ota.282115`
   security policy, code of conduct.
 - MIT License, with a `NOTICE` for the three protobuf schemas reproduced from the firmware.
 
-[Unreleased]: https://github.com/MoreOrLessSoftware/stadiacast/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/MoreOrLessSoftware/stadiacast/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/MoreOrLessSoftware/stadiacast/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/MoreOrLessSoftware/stadiacast/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/MoreOrLessSoftware/stadiacast/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/MoreOrLessSoftware/stadiacast/compare/v1.2.0...v1.3.0
