@@ -95,7 +95,8 @@ class BlockCapture(abc.ABC):
 
 @dataclass(frozen=True)
 class CaptureDevice(abc.ABC):
-    """A capture device and the PCM format it delivers: the rate and the one or two channels used."""
+    """A capture device and the PCM format it delivers: the rate and the channels used (one or two
+    for a PortAudio input, every channel of the mix format for a Windows loopback)."""
 
     name: str
     rate: int

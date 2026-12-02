@@ -117,6 +117,9 @@ class Source:
     pcm: bool = False
     #: Makes that capture, not yet started. One per ffmpeg run, since a capture does not restart.
     open_capture: Callable[[], capture.BlockCapture] | None = None
+    #: Describes the device again: the supervisor calls it before restarting ffmpeg, so a device
+    #: whose format changed (a speaker switched from stereo to 5.1) is opened in its new format.
+    refresh: Callable[[], Source] | None = None
 
     @staticmethod
     def system() -> Source:
@@ -138,7 +141,9 @@ class Source:
         else:
             dev = capture.open_portaudio(name)
         args = ["-f", "s16le", "-ar", str(dev.rate), "-ac", str(dev.channels), "-i", "pipe:0"]
-        return Source(args, f"capture {dev.name}", pcm=True, open_capture=dev.capture)
+        return Source(
+            args, f"capture {dev.name}", pcm=True, open_capture=dev.capture, refresh=lambda: Source.device(name)
+        )
 
     @staticmethod
     def test_tone(hz: float = 440.0, duration: float | None = None) -> Source:
@@ -409,7 +414,8 @@ class AudioSender:
         ]
 
     async def _supervise(self, exe: str, source: Source) -> None:
-        """Keep ffmpeg alive: a device change or an unplug kills it mid-stream."""
+        """Keep ffmpeg alive: a device change or an unplug kills it mid-stream, and each restart
+        describes the device again (:meth:`_refreshed`)."""
         while self._running:
             try:
                 self._proc = await asyncio.create_subprocess_exec(
@@ -444,6 +450,23 @@ class AudioSender:
             self.stats.notes.append(f"ffmpeg exit {code}: {' | '.join(tail)[:180]}")
             self.log("audio_ffmpeg_exited", code=code, tail=tail)
             await asyncio.sleep(0.5)
+            source = await self._refreshed(source)
+
+    async def _refreshed(self, source: Source) -> Source:
+        """``source`` described again before a restart, or as it was when it cannot be (no refresh,
+        or the device is gone for now: the next run fails and the one after tries again)."""
+        if source.refresh is None:
+            return source
+        try:
+            fresh = await asyncio.to_thread(source.refresh)
+        except Exception as e:
+            self.log("audio_source_refresh_failed", error=repr(e))
+            return source
+        if fresh.args != source.args or fresh.label != source.label:
+            self.log("audio_source_changed", source=fresh.label, args=" ".join(fresh.args))
+        if self.source is source:  # what /_audio reports
+            self.source = fresh
+        return fresh
 
     async def _kill_ffmpeg(self) -> None:
         proc, self._proc = self._proc, None

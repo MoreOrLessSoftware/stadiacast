@@ -6,7 +6,9 @@ play.
 
 Three things that bite: a loopback device carries its speaker's name followed by ``[Loopback]``;
 WASAPI runs in shared mode, so the capture must use the device's mix format (48000 Hz usually,
-sometimes 44100), which is why a :class:`Device` carries its rate and channels; and a loopback
+sometimes 44100) and every channel of it (six on a 5.1 speaker: WASAPI refuses a loopback opened
+with fewer, so ffmpeg downmixes instead), which is why a :class:`Device` carries its rate and
+channels; and a loopback
 delivers data only while some program renders on its speaker, so a silent computer would feed
 the headset nothing. The capture therefore plays silence on the speaker for as long as it runs,
 which keeps the audio engine, and with it the loopback, going.
@@ -53,7 +55,9 @@ def _device(info: dict[str, Any]) -> Device:
     return Device(
         name=str(info["name"]),
         rate=int(info["defaultSampleRate"]),
-        channels=max(1, min(2, int(info["maxInputChannels"]))),
+        # Every channel of the mix format: shared mode does not convert, so asking a 5.1 speaker's
+        # loopback for two fails with "Invalid number of channels". ffmpeg downmixes to stereo.
+        channels=max(1, int(info["maxInputChannels"])),
         index=int(info["index"]),
     )
 
@@ -109,8 +113,9 @@ def _speaker(p: Any, loopback: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _open_silence(pa: Any, p: Any, speaker: dict[str, Any]) -> Any:
-    """A stream of zeros rendering on ``speaker`` until it is closed."""
-    channels = max(1, min(2, int(speaker["maxOutputChannels"])))
+    """A stream of zeros rendering on ``speaker`` until it is closed, in the speaker's own channel
+    count (shared mode refuses any other, as it does for the loopback)."""
+    channels = max(1, int(speaker["maxOutputChannels"]))
 
     def silence(_in: Any, frames: int, _time: Any, _status: Any) -> tuple[bytes, Any]:
         return bytes(frames * channels * 2), pa.paContinue

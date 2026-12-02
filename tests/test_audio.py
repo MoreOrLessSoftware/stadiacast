@@ -366,6 +366,7 @@ def test_system_and_device_spellings_follow_the_platform(monkeypatch) -> None:
     assert win.args == ["-f", "s16le", "-ar", "44100", "-ac", "2", "-i", "pipe:0"]
     assert win.pcm and win.open_capture is not None and win.label == "capture Speakers [Loopback]"
     assert isinstance(win.open_capture(), loopback.Capture)
+    assert win.refresh is not None and win.refresh().args == win.args  # described again on a restart
     assert capture.list_devices() == ["Speakers [Loopback]"]
 
     with pytest.raises(ValueError, match="device: needs a name"):
@@ -468,6 +469,64 @@ def test_the_windows_loopback_is_found_and_read_without_windows(monkeypatch) -> 
     monkeypatch.setitem(sys.modules, "pyaudiowpatch", bare)
     with pytest.raises(SetupError, match="no WASAPI loopback device"):
         loopback.describe(None)
+
+
+def test_a_surround_loopback_is_opened_with_every_channel(monkeypatch) -> None:
+    """A 5.1 speaker (Sunshine's virtual sink for a surround client): WASAPI shared mode refuses a
+    stereo loopback ("Invalid number of channels"), so the capture, its keepalive and ffmpeg's input
+    take all six channels and ffmpeg downmixes to the stereo Opus the controller plays."""
+    pa = _FakePyAudio(_blocks(1))
+    pa.infos[0]["maxOutputChannels"] = 6
+    pa.infos[1]["maxInputChannels"] = 6
+    monkeypatch.setitem(sys.modules, "pyaudiowpatch", pa)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert loopback.describe(None).channels == 6
+    src = source_from_spec("system")
+    assert src.args == ["-f", "s16le", "-ar", "44100", "-ac", "6", "-i", "pipe:0"]
+    cmd = AudioSender(_StubEndpoint(), srtp=False)._ffmpeg_cmd("ffmpeg", src)
+    output = cmd[cmd.index("pipe:0") :]
+    assert output[output.index("-ac") + 1] == "2"  # ffmpeg encodes stereo
+    assert src.open_capture is not None
+    cap = src.open_capture()
+    cap.start()
+    silence, capture_kw = pa.opened
+    render = silence.pop("stream_callback")
+    assert render(None, 480, None, 0) == (bytes(480 * 6 * 2), _FakePyAudio.paContinue)
+    assert silence["channels"] == 6 and capture_kw["channels"] == 6
+    cap.stop()
+
+
+def test_a_restart_describes_the_device_again(monkeypatch) -> None:
+    """The speaker switched from stereo to 5.1 while audio played: the next ffmpeg run opens it in
+    its new format instead of failing on the old one forever. A device that cannot be described
+    for now keeps the old source, and a source without a refresh stays as it is."""
+
+    async def run() -> None:
+        sender = AudioSender(_StubEndpoint(), srtp=False)
+        logged: list[tuple[str, dict]] = []
+        monkeypatch.setattr(sender, "log", lambda event, **kw: logged.append((event, kw)))
+        surround = Source(["-ac", "6"], "capture Speakers", pcm=True)
+        stereo = Source(["-ac", "2"], "capture Speakers", pcm=True, refresh=lambda: surround)
+        sender.source = stereo
+        assert await sender._refreshed(stereo) is surround
+        assert sender.source is surround
+        assert logged == [("audio_source_changed", {"source": "capture Speakers", "args": "-ac 6"})]
+
+        def gone() -> Source:
+            raise SetupError("no loopback device")
+
+        flaky = Source(["-ac", "2"], "capture Speakers", pcm=True, refresh=gone)
+        assert await sender._refreshed(flaky) is flaky
+        assert logged[-1][0] == "audio_source_refresh_failed"
+        same = Source(
+            ["-ac", "2"], "capture Speakers", pcm=True, refresh=lambda: Source(["-ac", "2"], "capture Speakers")
+        )
+        logged.clear()
+        assert (await sender._refreshed(same)).args == ["-ac", "2"] and logged == []
+        tone = Source.test_tone()
+        assert await sender._refreshed(tone) is tone
+
+    asyncio.run(run())
 
 
 def test_a_stopped_loopback_hands_over_its_queue_then_ends(monkeypatch) -> None:
